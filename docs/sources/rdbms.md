@@ -179,6 +179,11 @@ longer indexable. Prefer syncing the tables separately and joining in the wareho
 
 ## Protecting the source database
 
+- **Read-only connection**: set `read_only: true` on the source's connection (or tick "Read-only"
+  in the console). Destinations then refuse it, and every session is opened read-only
+  (PostgreSQL `default_transaction_read_only=on`, SQLite `query_only`), so the database rejects
+  writes even if something tried. Pair it with a database role that has only `SELECT` grants.
+
 - **Pool size**: `connections.<name>.max_open_conns` caps connections from each pod. A pipeline uses one connection at a time for reads.
 - **Query rate**: `rate_limit.qps` caps queries per second. Only one replica runs a pipeline at a time, so this is a cluster-wide limit.
 - **Batch size and timeout**: keep `batch_size × row size` modest, and set `query_timeout` below any server-side `statement_timeout`.

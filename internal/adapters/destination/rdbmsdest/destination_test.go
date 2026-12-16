@@ -3,6 +3,7 @@ package rdbmsdest_test
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/xiidea/eztl/internal/adapters/destination/rdbmsdest"
@@ -142,5 +143,14 @@ func TestConfigValidation(t *testing.T) {
 		if _, err := rdbmsdest.New(bc, raw); err == nil {
 			t.Errorf("case %d: expected error", i)
 		}
+	}
+}
+
+func TestReadOnlyConnectionRefused(t *testing.T) {
+	db := testutil.OpenSQLite(t)
+	bc := ports.BuildContext{Connections: testutil.Conns{"ro": {Name: "ro", Dialect: "sqlite", DB: db, ReadOnly: true}}}
+	_, err := rdbmsdest.New(bc, map[string]any{"connection": "ro", "table": "t", "columns": map[string]any{"a": "a"}, "mode": "insert"})
+	if err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("want read-only refusal, got %v", err)
 	}
 }

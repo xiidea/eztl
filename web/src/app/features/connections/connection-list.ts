@@ -40,6 +40,11 @@ import { Notifications } from '../../shared/notifications';
             <tr>
               <td>
                 <span class="font-medium">{{ c.name }}</span>
+                @if (c.readOnly) {
+                  <span class="pill pill-info ml-2" title="Source only: destinations cannot use it"
+                    >read-only</span
+                  >
+                }
                 @if (c.managed === 'file') {
                   <span class="pill pill-muted ml-2" title="Defined in the worker config file"
                     >config file</span

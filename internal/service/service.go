@@ -127,6 +127,25 @@ func (s *Service) Import(ctx context.Context, defs *config.Definitions, actor st
 			res.Problems[key] = err.Error()
 		}
 	}
+	// Stored pipelines outside this import must keep working with the imported
+	// connections (e.g. a connection becoming read-only under a destination).
+	if stored, err := s.Repo.ListPipelines(ctx); err == nil {
+		for _, p := range stored {
+			if seen[p.ID] {
+				continue
+			}
+			for name := range conns {
+				if usesConnection(p.Spec, name) {
+					if err := app.ValidatePipeline(s.Registry, allConns, p.Spec, s.Log); err != nil {
+						res.Problems["pipeline:"+p.ID] = "would break: " + err.Error()
+					}
+					break
+				}
+			}
+		}
+	} else {
+		return res, err
+	}
 	if len(res.Problems) > 0 {
 		return res, errors.New("import rejected: fix the reported problems")
 	}
@@ -217,4 +236,37 @@ func (s *Service) Preview(ctx context.Context, pc config.PipelineConfig, limit i
 		return app.PreviewResult{}, err
 	}
 	return app.Preview(ctx, s.Registry, conns, pc, limit, s.Log)
+}
+
+// DependentProblems re-validates every stored pipeline that references the
+// connection `name`, as if the connection had the settings cc. It reports the
+// pipelines the change would break (e.g. marking a destination read-only).
+func (s *Service) DependentProblems(ctx context.Context, name string, cc config.ConnectionConfig) (map[string]string, error) {
+	pipes, err := s.Repo.ListPipelines(ctx)
+	if err != nil {
+		return nil, err
+	}
+	conns, err := s.Connections(ctx, map[string]config.ConnectionConfig{name: cc})
+	if err != nil {
+		return nil, err
+	}
+	problems := map[string]string{}
+	for _, p := range pipes {
+		if !usesConnection(p.Spec, name) {
+			continue
+		}
+		if err := app.ValidatePipeline(s.Registry, conns, p.Spec, s.Log); err != nil {
+			problems[p.ID] = err.Error()
+		}
+	}
+	return problems, nil
+}
+
+func usesConnection(p config.PipelineConfig, name string) bool {
+	for _, opts := range []map[string]any{p.Source.Options, p.Destination.Options} {
+		if c, ok := opts["connection"].(string); ok && c == name {
+			return true
+		}
+	}
+	return false
 }

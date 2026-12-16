@@ -77,6 +77,9 @@ func New(bc ports.BuildContext, raw map[string]any) (ports.Destination, error) {
 	if err != nil {
 		return nil, err
 	}
+	if conn.ReadOnly {
+		return nil, fmt.Errorf("connection %q is read-only and can only be used as a source", c.Connection)
+	}
 	d, err := sqldb.DialectFor(conn.Dialect)
 	if err != nil {
 		return nil, err

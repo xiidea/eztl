@@ -99,3 +99,18 @@ func TestClassify(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReadOnlyDSN(t *testing.T) {
+	cases := []struct{ dialect, in, want string }{
+		{"postgres", "postgres://u:p@db:5432/x?sslmode=disable", "postgres://u:p@db:5432/x?default_transaction_read_only=on&sslmode=disable"},
+		{"postgres", "host=db user=u dbname=x", "host=db user=u dbname=x default_transaction_read_only=on"},
+		{"sqlite", "file:/data/a.db", "file:/data/a.db?_pragma=query_only(1)"},
+		{"sqlite", "file:/data/a.db?_pragma=busy_timeout(5000)", "file:/data/a.db?_pragma=busy_timeout(5000)&_pragma=query_only(1)"},
+	}
+	for _, c := range cases {
+		got, err := sqldb.ReadOnlyDSN(c.dialect, c.in)
+		if err != nil || got != c.want {
+			t.Errorf("%s %q: got %q (%v), want %q", c.dialect, c.in, got, err, c.want)
+		}
+	}
+}

@@ -4,6 +4,7 @@ connections:
   app_db:
     type: postgres
     description: Demo OLTP schema (app.*)
+    read_only: true             # source only: never written, enforced by the database session
     dsn: "postgres://etl:${ETL_DB_PASSWORD}@postgres:5432/etl?sslmode=disable"
     max_open_conns: 3
   warehouse:

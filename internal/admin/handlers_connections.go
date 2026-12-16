@@ -27,7 +27,8 @@ type connectionDTO struct {
 	UpdatedAt   time.Time       `json:"updatedAt"`
 	UpdatedBy   string          `json:"updatedBy"`
 	UsedBy      []string        `json:"usedBy"`
-	Managed     string          `json:"managed"` // "database" | "file" (read-only, from the worker config)
+	Managed     string          `json:"managed"`  // "database" | "file" (read-only, from the worker config)
+	ReadOnly    bool            `json:"readOnly"` // source-only (always true for http)
 }
 
 func connDTO(rec definitions.ConnectionRecord, usedBy []string) connectionDTO {
@@ -46,7 +47,7 @@ func connDTO(rec definitions.ConnectionRecord, usedBy []string) connectionDTO {
 	}
 	return connectionDTO{Name: rec.Name, Type: rec.Config.Kind(), Description: rec.Description, Config: doc, Secrets: secrets,
 		Version: rec.Version, CreatedAt: rec.CreatedAt, CreatedBy: rec.CreatedBy, UpdatedAt: rec.UpdatedAt,
-		UpdatedBy: rec.UpdatedBy, UsedBy: usedBy, Managed: "database"}
+		UpdatedBy: rec.UpdatedBy, UsedBy: usedBy, Managed: "database", ReadOnly: rec.Config.IsReadOnly()}
 }
 
 // connectionUsage maps connection name -> pipeline ids referencing it.
@@ -202,6 +203,21 @@ func (s *Server) updateConnection(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	broken, err := s.svc.DependentProblems(r.Context(), name, cc)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if len(broken) > 0 {
+		var probs []config.Problem
+		for id, msg := range broken {
+			probs = append(probs, config.Problem{Field: "pipeline:" + id, Message: msg})
+		}
+		sort.Slice(probs, func(i, j int) bool { return probs[i].Field < probs[j].Field })
+		writeProblem(w, r, http.StatusConflict, "conflict",
+			"This change would break pipelines that use the connection; update them first.", probs...)
+		return
+	}
 	rec, err := s.repo.UpdateConnection(r.Context(), name, req.Description, cc, req.ClearSecrets, version, principal(r.Context()).Username)
 	if err != nil {
 		s.fail(w, r, err)
@@ -285,7 +301,14 @@ func probe(ctx context.Context, name string, cc config.ConnectionConfig) testRes
 		return testResult{OK: ok, LatencyMs: time.Since(start).Milliseconds(), Detail: detail}
 	}
 	if cc.IsSQL() {
-		db, _, err := sqldb.Open(cc.Kind(), cc.DSN, sqldb.PoolConfig{MaxOpenConns: 1, MaxIdleConns: 0})
+		dsn := cc.DSN
+		if cc.ReadOnly { // test exactly what workers will open
+			var err error
+			if dsn, err = sqldb.ReadOnlyDSN(cc.Kind(), dsn); err != nil {
+				return res(false, err.Error())
+			}
+		}
+		db, _, err := sqldb.Open(cc.Kind(), dsn, sqldb.PoolConfig{MaxOpenConns: 1, MaxIdleConns: 0})
 		if err != nil {
 			return res(false, err.Error())
 		}
@@ -293,6 +316,9 @@ func probe(ctx context.Context, name string, cc config.ConnectionConfig) testRes
 		var one int
 		if err := db.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
 			return res(false, "connect/query failed: "+err.Error())
+		}
+		if cc.ReadOnly {
+			return res(true, "connected read-only; SELECT 1 succeeded")
 		}
 		return res(true, "connected; SELECT 1 succeeded")
 	}

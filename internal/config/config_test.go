@@ -235,3 +235,16 @@ func TestInterpolationFileFallback(t *testing.T) {
 		t.Fatalf("unreadable file must count as unset: %v", err)
 	}
 }
+
+func TestReadOnlyConnections(t *testing.T) {
+	h := config.ConnectionConfig{Type: "http", BaseURL: "https://x"}
+	pg := config.ConnectionConfig{Type: "postgres", DSN: "x"}
+	ro := config.ConnectionConfig{Type: "postgres", DSN: "x", ReadOnly: true}
+	if !h.IsReadOnly() || pg.IsReadOnly() || !ro.IsReadOnly() {
+		t.Fatal("http is always read-only; sql only when flagged")
+	}
+	doc := strings.Replace(valid, "    max_open_conns: ${STATE_MAX_CONNS:-7}", "    max_open_conns: 7\n    read_only: true", 1)
+	if _, err := config.Parse([]byte(doc), env(map[string]string{"STATE_DSN": "x"})); err == nil || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("read-only state store must be rejected: %v", err)
+	}
+}

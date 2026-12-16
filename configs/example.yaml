@@ -25,6 +25,7 @@ connections:
     conn_max_lifetime: 30m
   app_db:                    # upstream OLTP database: keep the pool small
     driver: postgres
+    read_only: true          # source only: destinations refuse it, sessions are read-only
     dsn: "${ETL_SOURCE_DSN}"
     max_open_conns: 4
     max_idle_conns: 1

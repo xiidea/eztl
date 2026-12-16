@@ -93,9 +93,10 @@ type StateStore interface {
 
 // SQLConn is a named, pooled database handle configured under `connections:`.
 type SQLConn struct {
-	Name    string
-	Dialect string // "postgres" | "sqlite"
-	DB      *sql.DB
+	Name     string
+	Dialect  string // "postgres" | "sqlite"
+	DB       *sql.DB
+	ReadOnly bool // sessions are read-only; destinations must refuse it
 }
 
 // HTTPConn is a resolved HTTP API connection. Every pipeline using the same
@@ -108,6 +109,8 @@ type HTTPConn struct {
 	Timeout time.Duration
 	Client  *http.Client
 	Limiter interface{ Wait(context.Context) error } // never nil
+	// ReadOnly is always true: HTTP connections are source-only.
+	ReadOnly bool
 }
 
 // ConnectionProvider resolves named connections for adapters.

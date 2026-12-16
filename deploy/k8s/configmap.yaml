@@ -52,6 +52,7 @@ data:
       app_db:
         type: postgres
         description: OLTP read replica
+        read_only: true         # source only; sessions are opened read-only
         dsn: "${ETL_SOURCE_DSN}"
         max_open_conns: 4
         max_idle_conns: 1

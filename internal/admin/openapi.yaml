@@ -143,7 +143,7 @@ paths:
         "404": { $ref: "#/components/responses/Problem" }
     put:
       tags: [Connections]
-      summary: Replace a connection's settings (workers hot-reload)
+      summary: Replace a connection's settings (workers hot-reload). Refused (409) if it would break pipelines using it, e.g. marking a destination read-only.
       parameters: [{ $ref: "#/components/parameters/IfMatch" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ConnectionWrite" } } } }
       responses:
@@ -445,6 +445,9 @@ components:
       description: Same field names as the YAML config. `type` is postgres, sqlite or http.
       properties:
         type: { type: string, enum: [postgres, sqlite, http] }
+        read_only:
+          type: boolean
+          description: Source-only. Destinations refuse it and SQL sessions are opened read-only. HTTP connections are always read-only.
         dsn: { type: string, writeOnly: true }
         max_open_conns: { type: integer }
         max_idle_conns: { type: integer }
@@ -477,6 +480,7 @@ components:
         version: { type: integer }
         usedBy: { type: array, items: { type: string } }
         managed: { type: string, enum: [database, file] }
+        readOnly: { type: boolean, description: Effective read-only state (always true for http) }
         createdAt: { type: string, format: date-time }
         createdBy: { type: string }
         updatedAt: { type: string, format: date-time }

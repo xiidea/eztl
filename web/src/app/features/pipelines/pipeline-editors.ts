@@ -736,7 +736,8 @@ export class DestinationEditor {
   readonly dst = input.required<Doc>();
   readonly connections = input<Connection[]>([]);
   readonly list = list;
-  readonly sql = computed(() => this.connections().filter((c) => c.type !== 'http'));
+  /** Destinations can only use writable database connections. */
+  readonly sql = computed(() => this.connections().filter((c) => c.type !== 'http' && !c.readOnly));
 
   split(e: Event): string[] {
     return splitList((e.target as HTMLInputElement).value);

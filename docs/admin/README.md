@@ -92,6 +92,10 @@ auth:
   (`openssl rand -base64 32`). The admin API needs it to store secrets and workers need it to read
   them, so it must be **the same everywhere**. For rotation, `ETL_CRYPTO_KEYS="k2:<new>,k1:<old>"`
   encrypts with `k2` and still reads `k1`.
+- **Read-only connections.** `read_only: true` makes a connection source-only. Destinations
+  refuse it at validation time, the database session itself is read-only, and making a connection
+  read-only while a pipeline writes to it is refused with a list of the affected pipelines. HTTP
+  connections are always read-only.
 - **File-defined connections.** Connections in the file (at least the state store) stay available
   to pipelines and appear read-only in the console. A database connection with the same name is
   ignored.

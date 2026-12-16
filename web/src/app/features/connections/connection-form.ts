@@ -43,6 +43,7 @@ export interface ConnectionModel {
   qps: number | null;
   burst: number | null;
   maxConnsPerHost: number | null;
+  readOnly: boolean;
   caPem: string;
 }
 
@@ -70,6 +71,7 @@ export function emptyModel(): ConnectionModel {
     burst: null,
     maxConnsPerHost: null,
     caPem: '',
+    readOnly: false,
   };
 }
 
@@ -98,12 +100,15 @@ export function fromConnection(c: Connection): ConnectionModel {
     burst: cfg.rate_limit?.burst ?? null,
     maxConnsPerHost: cfg.max_conns_per_host ?? null,
     caPem: cfg.tls?.ca_pem ?? '',
+    readOnly: cfg.read_only === true,
   };
 }
 
 /** Builds the API config document, omitting empty fields (server defaults apply). */
 export function toConfig(m: ConnectionModel): Record<string, any> {
   const cfg: Record<string, any> = { type: m.type };
+  // HTTP connections are always read-only; the flag only applies to databases.
+  if (m.type !== 'http' && m.readOnly) cfg['read_only'] = true;
   const set = (k: string, v: unknown) => {
     if (v !== '' && v !== null && v !== undefined) cfg[k] = v;
   };
@@ -183,6 +188,9 @@ export function toConfig(m: ConnectionModel): Record<string, any> {
       @if (m.type === 'http') {
         <section class="card card-body space-y-4">
           <h2>Endpoint</h2>
+          <p class="hint !mt-0">
+            HTTP connections are always read-only: they can be used by sources only.
+          </p>
           <div>
             <label class="label" for="c-url">Base URL</label>
             <input
@@ -371,6 +379,21 @@ export function toConfig(m: ConnectionModel): Record<string, any> {
       } @else {
         <section class="card card-body space-y-4">
           <h2>Database</h2>
+          <label class="flex items-start gap-2">
+            <input
+              type="checkbox"
+              class="mt-0.5 accent-accent"
+              name="readOnly"
+              [(ngModel)]="m.readOnly"
+            />
+            <span>
+              <span class="font-medium">Read-only (source only)</span>
+              <span class="hint block !mt-0">
+                Pipelines may read from it but never write to it: destinations refuse it, and
+                sessions are opened read-only so the database enforces it too.
+              </span>
+            </span>
+          </label>
           <div>
             <label class="label" for="c-dsn">DSN</label>
             <input

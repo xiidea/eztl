@@ -181,14 +181,21 @@ func (r *recorder) keys() []string {
 func openHandle(name, key string, cc config.ConnectionConfig) (*connHandle, error) {
 	h := &connHandle{key: key, name: name}
 	if cc.IsSQL() {
-		db, d, err := sqldb.Open(cc.Kind(), cc.DSN, sqldb.PoolConfig{
+		dsn := cc.DSN
+		if cc.ReadOnly {
+			var err error
+			if dsn, err = sqldb.ReadOnlyDSN(cc.Kind(), dsn); err != nil {
+				return nil, err
+			}
+		}
+		db, d, err := sqldb.Open(cc.Kind(), dsn, sqldb.PoolConfig{
 			MaxOpenConns: cc.MaxOpenConns, MaxIdleConns: cc.MaxIdleConns,
 			ConnMaxLifetime: cc.ConnMaxLifetime, ConnMaxIdleTime: cc.ConnMaxIdleTime,
 		})
 		if err != nil {
 			return nil, err
 		}
-		h.sql = &ports.SQLConn{Name: name, Dialect: d.Name(), DB: db}
+		h.sql = &ports.SQLConn{Name: name, Dialect: d.Name(), DB: db, ReadOnly: cc.ReadOnly}
 		return h, nil
 	}
 	hc, tr, err := OpenHTTP(name, cc)
@@ -243,7 +250,8 @@ func OpenHTTP(name string, cc config.ConnectionConfig) (ports.HTTPConn, *http.Tr
 	}
 	return ports.HTTPConn{
 		Name: name, BaseURL: base, Headers: headers, Query: query, Timeout: cc.Timeout,
-		Client: &http.Client{Transport: tr},
+		Client:   &http.Client{Transport: tr},
+		ReadOnly: true,
 		// A nil *Limiter is a valid no-op limiter, so this is never a nil interface call.
 		Limiter: ratelimit.New(cc.RateLimit),
 	}, tr, nil

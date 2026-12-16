@@ -99,6 +99,8 @@ Why use a connection:
   pipelines.
 - **Private CAs** through `tls.ca_pem`.
 
+HTTP connections are always **read-only**: sources can use them, destinations can't.
+
 The order of precedence for a request is: connection defaults, then source `headers`/`query`
 (which override same-named entries), then pagination parameters. With a connection, `url` and
 `auth` must not be set on the source.

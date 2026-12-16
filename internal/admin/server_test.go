@@ -379,3 +379,48 @@ func TestCORS(t *testing.T) {
 		t.Fatal("foreign origin allowed")
 	}
 }
+
+func TestReadOnlyConnections(t *testing.T) {
+	e := newEnv(t)
+	tok := e.user("admin", auth.RoleAdmin)
+	dsn := testutil.SQLiteDSN(t)
+	mk := func(name string, ro bool) {
+		r := e.do("POST", "/api/v1/connections", tok, map[string]any{"name": name, "config": map[string]any{"type": "sqlite", "dsn": dsn, "read_only": ro}})
+		if r.status != 201 {
+			t.Fatalf("create %s: %d %s", name, r.status, r.body)
+		}
+		if r.json(t)["readOnly"] != ro {
+			t.Fatalf("%s readOnly flag: %s", name, r.body)
+		}
+	}
+	mk("src", true)
+	mk("dw", false)
+	spec := func(src, dst string) map[string]any {
+		return map[string]any{
+			"schedule":    map[string]any{"interval": "1m"},
+			"source":      map[string]any{"type": "rdbms", "connection": src, "table": "a", "key_columns": []any{"id"}},
+			"destination": map[string]any{"type": "rdbms", "connection": dst, "table": "b", "columns": map[string]any{"id": "id"}, "conflict_keys": []any{"id"}},
+		}
+	}
+	// Read-only as destination: refused with a clear message.
+	if r := e.do("POST", "/api/v1/pipelines", tok, map[string]any{"id": "bad", "spec": spec("dw", "src")}); r.status != 422 || !strings.Contains(string(r.body), "read-only") {
+		t.Fatalf("read-only destination: %d %s", r.status, r.body)
+	}
+	// Read-only as source: fine.
+	if r := e.do("POST", "/api/v1/pipelines", tok, map[string]any{"id": "good", "spec": spec("src", "dw")}); r.status != 201 {
+		t.Fatalf("read-only source: %d %s", r.status, r.body)
+	}
+	// Making the destination read-only would break "good": refused, naming it.
+	r := e.do("PUT", "/api/v1/connections/dw", tok, map[string]any{"config": map[string]any{"type": "sqlite", "read_only": true}})
+	if r.status != 409 || !strings.Contains(string(r.body), "pipeline:good") {
+		t.Fatalf("breaking update: %d %s", r.status, r.body)
+	}
+	// The same via import is rejected too, and nothing is written.
+	imp := "connections:\n  dw:\n    type: sqlite\n    dsn: x\n    read_only: true\n"
+	if r := e.do("POST", "/api/v1/import", tok, imp, "Content-Type", "application/yaml"); r.status != 422 || !strings.Contains(string(r.body), "would break") {
+		t.Fatalf("breaking import: %d %s", r.status, r.body)
+	}
+	if c := e.do("GET", "/api/v1/connections/dw", tok, nil).json(t); c["readOnly"] != false {
+		t.Fatalf("rejected changes must not be stored: %v", c)
+	}
+}

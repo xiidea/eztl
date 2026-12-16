@@ -397,6 +397,8 @@ func (c *Config) Validate() error {
 	}
 	if sc, ok := c.Connections[c.Store.Connection]; ok && !sc.IsSQL() {
 		add("store.connection", "%q must be a database connection", c.Store.Connection)
+	} else if ok && sc.ReadOnly {
+		add("store.connection", "%q is read-only; the state store needs write access", c.Store.Connection)
 	}
 
 	seen := map[string]bool{}

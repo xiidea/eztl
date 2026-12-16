@@ -33,6 +33,8 @@ export interface Connection {
   version: number;
   usedBy: string[];
   managed: 'database' | 'file';
+  /** Source-only: destinations refuse it. Always true for http. */
+  readOnly: boolean;
   createdAt: string;
   createdBy: string;
   updatedAt: string;

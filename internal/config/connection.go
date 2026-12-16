@@ -26,6 +26,10 @@ type ConnectionConfig struct {
 	Type        string `yaml:"type,omitempty"`   // postgres | sqlite | http
 	Driver      string `yaml:"driver,omitempty"` // legacy alias for type (SQL only)
 	Description string `yaml:"description,omitempty"`
+	// ReadOnly restricts the connection to sources: destinations refuse it, and
+	// SQL sessions are opened read-only so the database enforces it too.
+	// HTTP connections are always read-only.
+	ReadOnly bool `yaml:"read_only,omitempty"`
 
 	// SQL
 	DSN             string        `yaml:"dsn,omitempty"` // secret
@@ -109,6 +113,9 @@ func (c *ConnectionConfig) Kind() string {
 
 // IsSQL reports whether this is a database connection.
 func (c *ConnectionConfig) IsSQL() bool { k := c.Kind(); return k == ConnPostgres || k == ConnSQLite }
+
+// IsReadOnly reports whether the connection may only be used as a source.
+func (c *ConnectionConfig) IsReadOnly() bool { return c.ReadOnly || c.Kind() == ConnHTTP }
 
 // Normalize fills the type from the legacy driver field and applies defaults.
 func (c *ConnectionConfig) Normalize() {

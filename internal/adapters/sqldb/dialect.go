@@ -5,6 +5,7 @@ package sqldb
 import (
 	"database/sql"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -205,4 +206,39 @@ func (sqlite) NowMillisExpr() string {
 func (d sqlite) BuildInsert(s InsertSpec) string {
 	parts := strings.Split(s.Table, ".")
 	return buildInsert(d, s, d.QuoteIdent(s.Table), d.QuoteIdent(parts[len(parts)-1]))
+}
+
+// ReadOnlyDSN returns a DSN whose sessions cannot write, so a read-only
+// connection is enforced by the database itself, not just by Easy ETL:
+//
+//   - PostgreSQL: default_transaction_read_only=on is sent as a runtime
+//     parameter; every transaction (and autocommit statement) is read-only.
+//   - SQLite: PRAGMA query_only is set on every pooled connection.
+//
+// This complements, and does not replace, a database role without write grants.
+func ReadOnlyDSN(dialect, dsn string) (string, error) {
+	d, err := DialectFor(dialect)
+	if err != nil {
+		return "", err
+	}
+	switch d.Name() {
+	case "postgres":
+		if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+			u, err := url.Parse(dsn)
+			if err != nil {
+				return "", fmt.Errorf("invalid postgres URL: %w", err)
+			}
+			q := u.Query()
+			q.Set("default_transaction_read_only", "on")
+			u.RawQuery = q.Encode()
+			return u.String(), nil
+		}
+		return strings.TrimSpace(dsn) + " default_transaction_read_only=on", nil
+	default: // sqlite
+		sep := "?"
+		if strings.Contains(dsn, "?") {
+			sep = "&"
+		}
+		return dsn + sep + "_pragma=query_only(1)", nil
+	}
 }
