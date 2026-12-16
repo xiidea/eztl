@@ -1,5 +1,7 @@
 # Easy ETL
 
+[![CI](https://github.com/xiidea/eztl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xiidea/eztl/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/xiidea/eztl?sort=semver)](https://github.com/xiidea/eztl/releases)
 [![Go Reference](https://pkg.go.dev/badge/github.com/xiidea/eztl.svg)](https://pkg.go.dev/github.com/xiidea/eztl)
 
 **Easy ETL** (`eztl`) — https://github.com/xiidea/eztl
@@ -18,8 +20,11 @@ Design rationale, the full protocol and a failure matrix are in **[docs/ARCHITEC
 
 ```bash
 go install github.com/xiidea/eztl/cmd/eztl@latest     # binary: eztl
-docker pull ghcr.io/xiidea/eztl:latest                # once published
+docker pull ghcr.io/xiidea/eztl:latest                # linux/amd64, linux/arm64
 ```
+
+Prebuilt binaries for Linux, macOS and Windows (amd64 and arm64) are attached to each
+[GitHub release](https://github.com/xiidea/eztl/releases), with `checksums.txt`.
 
 Or from source:
 
@@ -140,6 +145,21 @@ See [`configs/example.yaml`](configs/example.yaml) for every option with comment
 | `source` | `type: rdbms` (`table`, `columns`, `where`, `mode: keyset|offset`, `key_columns`, `query_timeout`, `rate_limit`) or `type: rest` (`url`, `method`, `headers`, `query`, `auth`, `records_path`, `pagination`, `rate_limit`, `timeout`, `max_pages`, `max_response_bytes`) |
 | `transforms[]` | `select`, `rename`, `filter`, `cast`, `mask` |
 | `destination` | `type: rdbms` (`table`, `columns` {column: field}, `mode: upsert|insert_ignore|insert`, `conflict_keys`, `update_columns`, `version_column`, `run_key_column`, `chunk_size`, `statement_timeout`, `rate_limit`) |
+
+## CI and releases
+
+* **CI** (`.github/workflows/ci.yml`) runs on every push to `main` and on pull requests: gofmt, `go mod tidy` drift,
+  `go vet`, cross-compiling all release targets, unit and SQLite tests with `-race`, PostgreSQL integration tests
+  (Postgres service container, `-tags integration`) and a multi-arch Docker build (not pushed).
+* **Release** (`.github/workflows/release.yml`) runs when a `vX.Y.Z` tag is pushed. It reruns CI as a gate, then:
+  * GoReleaser builds `eztl` for linux/darwin/windows × amd64/arm64 and publishes a GitHub release with archives,
+    checksums and a changelog. Tags like `v1.0.0-rc.1` are marked as pre-releases.
+  * It pushes a multi-arch image to `ghcr.io/xiidea/eztl` tagged `X.Y.Z`, `X.Y`, `X` and `latest`, with a
+    build-provenance attestation. Pre-releases get only `X.Y.Z`; `v0.x` releases skip the `X` tag.
+
+```bash
+git tag -a v0.1.0 -m "Easy ETL v0.1.0" && git push origin v0.1.0
+```
 
 ## Extending
 

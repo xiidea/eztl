@@ -1,0 +1,55 @@
+# GoReleaser v2: https://goreleaser.com
+version: 2
+
+project_name: eztl
+
+before:
+  hooks:
+    - go mod download
+
+builds:
+  - id: eztl
+    main: ./cmd/eztl
+    binary: eztl
+    env:
+      - CGO_ENABLED=0 # pgx + modernc.org/sqlite are pure Go: static binaries everywhere
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}" # reproducible builds
+
+archives:
+  - id: eztl
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - docs/*
+      - configs/*
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+      - "^chore:"
+
+release:
+  github:
+    owner: xiidea
+    name: eztl
+  prerelease: auto # v1.0.0-rc.1 etc. are marked as pre-releases
+  name_template: "Easy ETL {{ .Tag }}"
+  footer: |
+    **Container image:** `ghcr.io/xiidea/eztl:{{ .Version }}` (linux/amd64, linux/arm64)
