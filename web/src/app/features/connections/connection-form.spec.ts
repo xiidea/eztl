@@ -32,3 +32,32 @@ describe('connection form mapping', () => {
     expect(cfg['auth']).toEqual({ type: 'bearer' }); // blank token = keep the stored one
   });
 });
+
+describe('secret headers and query', () => {
+  it('sends only typed values; stored entries left blank are kept server-side', () => {
+    const cfg = toConfig({
+      ...emptyModel(),
+      type: 'http',
+      baseUrl: 'https://x',
+      secretHeaders: [
+        { key: 'X-Api-Key', value: 'new-value', stored: false },
+        { key: 'X-Old', value: '', stored: true },
+      ],
+      secretQuery: [{ key: 'sig', value: '', stored: true }],
+    });
+    expect(cfg['secret_headers']).toEqual({ 'X-Api-Key': 'new-value' });
+    expect(cfg['secret_query']).toBeUndefined();
+  });
+
+  it('lists stored entries by name only', () => {
+    const c = {
+      name: 'api',
+      type: 'http',
+      config: { type: 'http' },
+      secrets: { 'secret_headers.X-Api-Key': true, 'secret_query.sig': true, 'auth.token': true },
+    } as unknown as Connection;
+    const m = fromConnection(c);
+    expect(m.secretHeaders).toEqual([{ key: 'X-Api-Key', value: '', stored: true }]);
+    expect(m.secretQuery).toEqual([{ key: 'sig', value: '', stored: true }]);
+  });
+});

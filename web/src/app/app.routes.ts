@@ -59,6 +59,12 @@ export const routes: Routes = [
     title: 'Edit connection · Easy ETL',
   },
   {
+    path: 'secrets',
+    canActivate: [authGuard],
+    loadComponent: () => import('./features/secrets/secret-list').then((m) => m.SecretList),
+    title: 'Secrets · Easy ETL',
+  },
+  {
     path: 'runs',
     canActivate: [authGuard],
     loadComponent: () => import('./features/runs/run-list').then((m) => m.RunList),

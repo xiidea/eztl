@@ -89,6 +89,13 @@ func (s *Server) routes() http.Handler {
 	api.HandleFunc("DELETE /api/v1/connections/{name}", s.require(M, s.deleteConnection))
 	api.HandleFunc("POST /api/v1/connections/{name}/test", s.require(M, s.testConnection))
 
+	// Named secrets (values are write-only)
+	api.HandleFunc("GET /api/v1/secrets", s.require(R, s.listSecrets))
+	api.HandleFunc("POST /api/v1/secrets", s.require(M, limitBody(smallBody, s.createSecret)))
+	api.HandleFunc("GET /api/v1/secrets/{name}", s.require(R, s.getSecret))
+	api.HandleFunc("PUT /api/v1/secrets/{name}", s.require(M, limitBody(smallBody, s.updateSecret)))
+	api.HandleFunc("DELETE /api/v1/secrets/{name}", s.require(M, s.deleteSecret))
+
 	// Pipelines
 	api.HandleFunc("GET /api/v1/pipelines", s.require(R, s.listPipelines))
 	api.HandleFunc("POST /api/v1/pipelines", s.require(M, limitBody(smallBody, s.createPipeline)))

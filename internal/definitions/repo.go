@@ -113,9 +113,16 @@ func (r *Repo) Audit(ctx context.Context, tx *sql.Tx, actor, action, targetType,
 // clear lists secret paths to remove.
 func (r *Repo) sealSecrets(name string, cc config.ConnectionConfig, existing map[string]secrets.Sealed, clear []string) (map[string]any, map[string]secrets.Sealed, error) {
 	sealed := map[string]secrets.Sealed{}
-	for _, p := range config.SecretPaths {
+	// Every secret field present now, plus every one already stored: a stored
+	// entry the caller omitted is kept unless it is explicitly cleared.
+	paths := cc.SecretFields()
+	for p := range existing {
+		if !contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	for _, p := range paths {
 		v := cc.Secret(p)
-		cc.SetSecret(p, "")
 		switch {
 		case v != "":
 			if r.keys == nil {
@@ -132,7 +139,7 @@ func (r *Repo) sealSecrets(name string, cc config.ConnectionConfig, existing map
 			}
 		}
 	}
-	doc, err := ToDoc(cc)
+	doc, err := ToDoc(cc.WithoutSecrets())
 	return doc, sealed, err
 }
 
@@ -531,10 +538,16 @@ func keysOf(m map[string]secrets.Sealed) []string {
 
 func changedSecrets(cc config.ConnectionConfig, cleared []string) []string {
 	var out []string
-	for _, p := range config.SecretPaths {
-		if cc.Secret(p) != "" || contains(cleared, p) {
+	for _, p := range cc.SecretFields() {
+		if cc.Secret(p) != "" {
 			out = append(out, p)
 		}
 	}
+	for _, p := range cleared {
+		if !contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
 	return out
 }

@@ -164,6 +164,40 @@ paths:
       summary: Test a saved connection (DB ping + SELECT 1, or one GET of base_url)
       responses:
         "200": { description: Result, content: { application/json: { schema: { $ref: "#/components/schemas/TestResult" } } } }
+  /secrets:
+    get:
+      tags: [Connections]
+      summary: Named secrets (metadata only; values are write-only)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Secret" } } } } }
+    post:
+      tags: [Connections]
+      summary: Create a named secret (ADMIN); reference it in pipeline specs as ${secret:name}
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SecretWrite" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Secret" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+  /secrets/{name}:
+    parameters: [{ $ref: "#/components/parameters/ConnectionName" }]
+    get:
+      tags: [Connections]
+      summary: One secret's metadata
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Secret" } } } }
+    put:
+      tags: [Connections]
+      summary: Update the description and/or rotate the value (empty value keeps it); workers reload users
+      parameters: [{ $ref: "#/components/parameters/IfMatch" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SecretWrite" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Secret" } } } }
+    delete:
+      tags: [Connections]
+      summary: Delete a secret no pipeline references
+      parameters: [{ $ref: "#/components/parameters/IfMatch" }]
+      responses:
+        "204": { description: Deleted }
+        "409": { $ref: "#/components/responses/Problem" }
   /pipelines:
     get:
       tags: [Pipelines]
@@ -456,6 +490,16 @@ components:
         base_url: { type: string, format: uri }
         headers: { type: object, additionalProperties: { type: string } }
         query: { type: object, additionalProperties: { type: string } }
+        secret_headers:
+          type: object
+          writeOnly: true
+          description: Headers sent on every request, stored encrypted (API keys). Reported in `secrets` as secret_headers.<name>.
+          additionalProperties: { type: string }
+        secret_query:
+          type: object
+          writeOnly: true
+          description: Query parameters sent on every request, stored encrypted. Reported as secret_query.<name>.
+          additionalProperties: { type: string }
         auth:
           type: object
           properties:
@@ -492,7 +536,28 @@ components:
         name: { type: string }
         description: { type: string }
         config: { $ref: "#/components/schemas/ConnectionConfig" }
-        clearSecrets: { type: array, items: { type: string, enum: [dsn, auth.token, auth.password, auth.value] } }
+        clearSecrets:
+          type: array
+          description: dsn, auth.token, auth.password, auth.value, secret_headers.<name> or secret_query.<name>
+          items: { type: string }
+    Secret:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        reference: { type: string, example: "${secret:pii-salt}" }
+        usedBy: { type: array, items: { type: string } }
+        version: { type: integer }
+        createdAt: { type: string, format: date-time }
+        createdBy: { type: string }
+        updatedAt: { type: string, format: date-time }
+        updatedBy: { type: string }
+    SecretWrite:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        value: { type: string, writeOnly: true }
     TestResult:
       type: object
       properties: { ok: { type: boolean }, latencyMs: { type: integer }, detail: { type: string } }
@@ -501,7 +566,10 @@ components:
       description: |
         Same shape as a pipeline in the YAML config (schedule, misfire_grace,
         max_attempts, run_timeout, run_retry_delay, batch, retry, source,
-        transforms, destination) without id/enabled/description.
+        transforms, destination) without id/enabled/description. String values
+        may reference named secrets as ${secret:name}; they are resolved by
+        workers and never stored resolved. Inline REST `auth` and literal
+        `mask` salts are rejected: use a connection / a named secret.
     Pipeline:
       type: object
       properties:

@@ -200,3 +200,16 @@ export interface ImportResult {
   problems?: Record<string, string>;
   dryRun: boolean;
 }
+
+/** A named secret's metadata. The value is write-only and never returned. */
+export interface NamedSecret {
+  name: string;
+  description: string;
+  reference: string;
+  usedBy: string[];
+  version: number;
+  createdAt: string;
+  createdBy: string;
+  updatedAt: string;
+  updatedBy: string;
+}

@@ -134,7 +134,7 @@ hook and delete support in the destination.
 | What | Detail |
 |---|---|
 | `where` is raw SQL | It's trusted operator configuration. Anyone who can edit the config can run SQL as the source user, so use a read-only database role. |
-| Secrets | Connection secrets managed through the API are envelope-encrypted (AES-256-GCM) with `ETL_CRYPTO_KEY`; losing that key makes them unrecoverable. Config-file secrets come from the environment or `VAR_FILE` files. There's no direct secret-manager integration (use K8s Secrets / External Secrets). |
+| Secrets | Connection credentials (`dsn`, `auth.*`, `secret_headers`, `secret_query`) and named secrets (`${secret:name}` in specs) managed through the API are envelope-encrypted (AES-256-GCM) with `ETL_CRYPTO_KEY`; losing that key makes them unrecoverable. Plain `headers`/`query` and the rest of a pipeline spec are not secret and are shown to every role. Config-file secrets come from the environment or `VAR_FILE` files. There's no direct secret-manager integration (use K8s Secrets / External Secrets). |
 | Outbound requests from the admin API | "Test connection" and "Preview" make the admin API connect to the configured database/URL. Only ADMINs can do this, but network policy should limit where the admin pod may connect (server-side request forgery). |
 | Local tokens in browser storage | Local-account sessions are kept in `localStorage` (as in Easy NGINX Admin) so they survive reloads; the console's strict CSP is the mitigation. OIDC tokens stay in memory. |
 | Error snippets | REST errors include up to 512 bytes of the response body; DB errors include the driver message. |

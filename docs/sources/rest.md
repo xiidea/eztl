@@ -72,7 +72,9 @@ connections:
     type: http
     base_url: https://api.example.com/v2
     auth: { type: bearer, token: "${CATALOG_TOKEN}" }   # stored encrypted when managed via the API
-    headers: { X-Client: eztl }                          # default headers
+    headers: { X-Client: eztl }                          # default headers (not secret)
+    secret_headers: { X-Api-Key: "${CATALOG_KEY}" }      # encrypted, never returned
+    secret_query: { sig: "${CATALOG_SIG}" }              # encrypted query parameters
     query: { tenant: acme }                              # default query parameters
     timeout: 20s
     rate_limit: { qps: 5, burst: 1 }                     # shared by every pipeline using it
@@ -105,7 +107,12 @@ The order of precedence for a request is: connection defaults, then source `head
 (which override same-named entries), then pagination parameters. With a connection, `url` and
 `auth` must not be set on the source.
 
-Inline sources (`url:` and `auth:` on the source itself, no connection) keep working as before.
+Put API keys in `auth`, `secret_headers` or `secret_query`, never in `headers` or `query`: those
+two are ordinary settings, stored and shown in plain text.
+
+Inline sources (`url:` and `auth:` on the source itself, no connection) keep working in config
+files. Database-managed pipelines (console/API) reject inline `auth`, because a pipeline spec is
+readable by every role. Use a connection instead.
 
 ## Options reference
 

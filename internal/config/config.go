@@ -451,8 +451,16 @@ func setInt(p *int, v int) {
 
 // Definitions is the importable subset of a config document.
 type Definitions struct {
+	Secrets     map[string]SecretDefinition `yaml:"secrets,omitempty"`
 	Connections map[string]ConnectionConfig `yaml:"connections,omitempty"`
 	Pipelines   []PipelineConfig            `yaml:"pipelines,omitempty"`
+}
+
+// SecretDefinition is a named secret in a definitions file. Value is usually
+// "${ENV_VAR}"; an empty value keeps the stored one (exports never carry values).
+type SecretDefinition struct {
+	Description string `yaml:"description,omitempty"`
+	Value       string `yaml:"value,omitempty"`
 }
 
 // ValidateAdmin checks the sections only `eztl admin` needs. It fails fast
@@ -500,7 +508,7 @@ func ParseDefinitions(data []byte, lookup func(string) (string, bool)) (*Definit
 		}
 	}
 	subset := map[string]*yaml.Node{}
-	for _, k := range []string{"connections", "pipelines"} {
+	for _, k := range []string{"secrets", "connections", "pipelines"} {
 		if n, ok := top[k]; ok {
 			subset[k] = &n
 		}

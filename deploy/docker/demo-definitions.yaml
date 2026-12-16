@@ -1,5 +1,10 @@
 # Demo definitions loaded by the `seed` service (`eztl import`). Edit them in
 # the console afterwards; re-running the seed updates them again.
+secrets:
+  pii-salt:
+    description: HMAC salt for hashing customer emails
+    value: "${ETL_DEMO_PII_SALT:-demo-salt-change-me}"
+
 connections:
   app_db:
     type: postgres
@@ -34,7 +39,7 @@ pipelines:
       - type: mask
         fields: [email]
         strategy: hash
-        salt: "${ETL_DEMO_PII_SALT:-demo-salt}"
+        salt: "${secret:pii-salt}"   # resolved by workers; the stored spec keeps the reference
     destination:
       type: rdbms
       connection: warehouse

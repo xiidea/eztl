@@ -84,3 +84,43 @@ func keywordDSN(raw string) string {
 	}
 	return strings.Join(parts, " ")
 }
+
+func TestHTTPConnectionSendsSecretHeadersAndQuery(t *testing.T) {
+	cc := config.ConnectionConfig{Type: "http", BaseURL: "https://api.example.com/v1",
+		Headers: map[string]string{"X-Client": "eztl"}, Query: map[string]string{"tenant": "7"},
+		SecretHeaders: map[string]string{"X-Api-Key": "k-123"}, SecretQuery: map[string]string{"api_key": "q-456"}}
+	cc.Normalize()
+	if err := cc.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	hc, tr, err := OpenHTTP("api", cc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.CloseIdleConnections()
+	if hc.Headers.Get("X-Api-Key") != "k-123" || hc.Headers.Get("X-Client") != "eztl" {
+		t.Fatalf("headers %v", hc.Headers)
+	}
+	if hc.Query.Get("api_key") != "q-456" || hc.Query.Get("tenant") != "7" {
+		t.Fatalf("query %v", hc.Query)
+	}
+	if !hc.ReadOnly {
+		t.Fatal("http connections are read-only")
+	}
+}
+
+func TestSecretHeaderValidation(t *testing.T) {
+	bad := []config.ConnectionConfig{
+		{Type: "http", BaseURL: "https://x", SecretHeaders: map[string]string{"Bad Header": "v"}},
+		{Type: "http", BaseURL: "https://x", SecretHeaders: map[string]string{"X-Key": ""}},
+		{Type: "http", BaseURL: "https://x", Headers: map[string]string{"x-key": "a"}, SecretHeaders: map[string]string{"X-Key": "b"}},
+		{Type: "http", BaseURL: "https://x", Query: map[string]string{"k": "a"}, SecretQuery: map[string]string{"k": "b"}},
+		{Type: "postgres", DSN: "x", SecretHeaders: map[string]string{"X-Key": "v"}},
+	}
+	for i, c := range bad {
+		c.Normalize()
+		if c.Validate() == nil {
+			t.Errorf("case %d: expected an error", i)
+		}
+	}
+}

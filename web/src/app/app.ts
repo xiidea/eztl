@@ -27,6 +27,7 @@ export class App {
         label: 'Connections',
         icon: 'M10 13a5 5 0 007 0l3-3a5 5 0 00-7-7l-1 1M14 11a5 5 0 00-7 0l-3 3a5 5 0 007 7l1-1',
       },
+      { path: '/secrets', label: 'Secrets', icon: 'M7 11V7a5 5 0 0110 0v4M5 11h14v10H5z' },
       { path: '/runs', label: 'Runs', icon: 'M5 3l14 9-14 9V3z' },
       { path: '/system', label: 'System', icon: 'M4 4h16v6H4zM4 14h16v6H4z' },
     ];

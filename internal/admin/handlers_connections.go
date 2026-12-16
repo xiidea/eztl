@@ -32,10 +32,7 @@ type connectionDTO struct {
 }
 
 func connDTO(rec definitions.ConnectionRecord, usedBy []string) connectionDTO {
-	cc := rec.Config
-	for _, p := range config.SecretPaths {
-		cc.SetSecret(p, "")
-	}
+	cc := rec.Config.WithoutSecrets()
 	cc.Description = ""
 	doc, _ := definitions.ToDoc(cc)
 	secrets := map[string]bool{}
@@ -136,7 +133,7 @@ func parseConnection(name string, req connectionRequest, stored []string) (confi
 	cc.Description = req.Description
 	cc.Normalize()
 	for _, p := range req.ClearSecrets {
-		if !contains(config.SecretPaths, p) {
+		if !config.IsSecretPath(p) {
 			return cc, invalid(fmt.Sprintf("clearSecrets: unknown secret field %q", p))
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -422,5 +423,120 @@ func TestReadOnlyConnections(t *testing.T) {
 	}
 	if c := e.do("GET", "/api/v1/connections/dw", tok, nil).json(t); c["readOnly"] != false {
 		t.Fatalf("rejected changes must not be stored: %v", c)
+	}
+}
+
+func TestSecretStorePolicies(t *testing.T) {
+	e := newEnv(t)
+	tok := e.user("admin", auth.RoleAdmin)
+	reader := e.user("reader", auth.RoleReadOnly)
+	dsn := testutil.SQLiteDSN(t)
+	for _, c := range []map[string]any{
+		{"name": "api", "config": map[string]any{"type": "http", "base_url": "https://api.example.com",
+			"secret_headers": map[string]any{"X-Api-Key": "hdr-plain-val"}, "secret_query": map[string]any{"sig": "qry-plain-val"}}},
+		{"name": "dw", "config": map[string]any{"type": "sqlite", "dsn": dsn}},
+	} {
+		if r := e.do("POST", "/api/v1/connections", tok, c); r.status != 201 {
+			t.Fatalf("create connection: %d %s", r.status, r.body)
+		}
+	}
+	// Named secret: value accepted, never returned.
+	r := e.do("POST", "/api/v1/secrets", tok, map[string]any{"name": "pii-salt", "description": "hash salt", "value": "salt-plain-val"})
+	if r.status != 201 || r.json(t)["reference"] != "${secret:pii-salt}" {
+		t.Fatalf("create secret: %d %s", r.status, r.body)
+	}
+	if r := e.do("POST", "/api/v1/secrets", reader, map[string]any{"name": "x", "value": "y"}); r.status != 403 {
+		t.Fatalf("READ_ONLY must not create secrets: %d", r.status)
+	}
+
+	spec := func(transforms []any, src map[string]any) map[string]any {
+		return map[string]any{
+			"schedule": map[string]any{"interval": "1m"}, "source": src, "transforms": transforms,
+			"destination": map[string]any{"type": "rdbms", "connection": "dw", "table": "t", "columns": map[string]any{"id": "id"}, "conflict_keys": []any{"id"}},
+		}
+	}
+	restSrc := map[string]any{"type": "rest", "connection": "api", "path": "/items"}
+	mask := func(salt string) []any {
+		return []any{map[string]any{"type": "mask", "fields": []any{"email"}, "strategy": "hash", "salt": salt}}
+	}
+	cases := []struct {
+		name string
+		body map[string]any
+		want int
+		has  string
+	}{
+		{"inline rest auth", spec(nil, map[string]any{"type": "rest", "url": "https://x/items", "auth": map[string]any{"type": "bearer", "token": "t"}}), 422, "inline credentials"},
+		{"literal salt", spec(mask("plain-salt"), restSrc), 422, "store the salt as a secret"},
+		{"unknown secret", spec(mask("${secret:missing}"), restSrc), 422, "missing"},
+		{"secret reference", spec(mask("${secret:pii-salt}"), restSrc), 201, ""},
+	}
+	for i, c := range cases {
+		r := e.do("POST", "/api/v1/pipelines", tok, map[string]any{"id": fmt.Sprintf("p%d", i), "spec": c.body})
+		if r.status != c.want || !strings.Contains(string(r.body), c.has) {
+			t.Errorf("%s: %d %s", c.name, r.status, r.body)
+		}
+	}
+	// Nothing anywhere echoes a secret value.
+	for _, path := range []string{"/api/v1/connections", "/api/v1/connections/api", "/api/v1/secrets", "/api/v1/secrets/pii-salt", "/api/v1/pipelines", "/api/v1/export", "/api/v1/audit"} {
+		body := string(e.do("GET", path, tok, nil).body)
+		for _, plain := range []string{"hdr-plain-val", "qry-plain-val", "salt-plain-val"} {
+			if strings.Contains(body, plain) {
+				t.Fatalf("%s leaks %q", path, plain)
+			}
+		}
+	}
+	if c := e.do("GET", "/api/v1/connections/api", tok, nil).json(t); c["secrets"].(map[string]any)["secret_headers.X-Api-Key"] != true {
+		t.Fatalf("secret header not reported as set: %v", c["secrets"])
+	}
+	if exp := string(e.do("GET", "/api/v1/export", tok, nil).body); !strings.Contains(exp, "secrets:\n    pii-salt:") || !strings.Contains(exp, "${secret:pii-salt}") {
+		t.Fatalf("export: %s", exp)
+	}
+	list := e.do("GET", "/api/v1/secrets", reader, nil)
+	if list.status != 200 || !strings.Contains(string(list.body), `"usedBy":["p3"]`) {
+		t.Fatalf("list secrets: %d %s", list.status, list.body)
+	}
+	// In use: cannot delete. Rotation keeps the reference working.
+	if r := e.do("DELETE", "/api/v1/secrets/pii-salt", tok, nil); r.status != 409 {
+		t.Fatalf("delete in use: %d %s", r.status, r.body)
+	}
+	if r := e.do("PUT", "/api/v1/secrets/pii-salt", tok, map[string]any{"description": "rotated", "value": "salt-plain-v2"}, "If-Match", `"v1"`); r.status != 200 || r.json(t)["version"] != float64(2) {
+		t.Fatalf("rotate: %d %s", r.status, r.body)
+	}
+}
+
+// A definitions file can carry named secrets; pipelines in the same import may
+// reference them. Export lists them without values, and re-importing keeps them.
+func TestImportExportSecrets(t *testing.T) {
+	e := newEnv(t)
+	tok := e.user("admin", auth.RoleAdmin)
+	dsn := testutil.SQLiteDSN(t)
+	doc := `
+secrets:
+  pii-salt: { description: salt, value: s3cr3t-salt }
+connections:
+  dw: { type: sqlite, dsn: "` + dsn + `" }
+  api: { type: http, base_url: "https://api.example.com" }
+pipelines:
+  - id: hashed
+    schedule: { interval: 1m }
+    source: { type: rest, connection: api, path: /x }
+    transforms:
+      - { type: mask, fields: [email], strategy: hash, salt: "${secret:pii-salt}" }
+    destination: { type: rdbms, connection: dw, table: t, columns: { id: id }, conflict_keys: [id] }
+`
+	if r := e.do("POST", "/api/v1/import", tok, doc, "Content-Type", "application/yaml"); r.status != 200 || !strings.Contains(string(r.body), "secret:pii-salt") {
+		t.Fatalf("import: %d %s", r.status, r.body)
+	}
+	exp := string(e.do("GET", "/api/v1/export", tok, nil).body)
+	if strings.Contains(exp, "s3cr3t-salt") || !strings.Contains(exp, "pii-salt:") {
+		t.Fatalf("export must list the secret without its value:\n%s", exp)
+	}
+	// Re-import of the export into the same database keeps the stored value.
+	if r := e.do("POST", "/api/v1/import", tok, exp, "Content-Type", "application/yaml"); r.status != 200 {
+		t.Fatalf("re-import: %d %s", r.status, r.body)
+	}
+	// A new secret without a value is rejected, and nothing is written.
+	if r := e.do("POST", "/api/v1/import", tok, "secrets:\n  other: { description: x }\n", "Content-Type", "application/yaml"); r.status != 422 || !strings.Contains(string(r.body), "value is required") {
+		t.Fatalf("valueless new secret: %d %s", r.status, r.body)
 	}
 }

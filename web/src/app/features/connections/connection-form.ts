@@ -20,6 +20,20 @@ interface Pair {
   value: string;
 }
 
+/** A secret header/query entry; `stored` entries have a value on the server we never see. */
+export interface SecretRow {
+  key: string;
+  value: string;
+  stored: boolean;
+}
+
+function storedRows(c: Connection, prefix: string): SecretRow[] {
+  return Object.keys(c.secrets ?? {})
+    .filter((p) => p.startsWith(prefix))
+    .sort()
+    .map((p) => ({ key: p.slice(prefix.length), value: '', stored: true }));
+}
+
 /** The editable form state; mapped to/from the API's config document. */
 export interface ConnectionModel {
   name: string;
@@ -39,6 +53,8 @@ export interface ConnectionModel {
   headerValue: string;
   headers: Pair[];
   query: Pair[];
+  secretHeaders: SecretRow[];
+  secretQuery: SecretRow[];
   timeout: string;
   qps: number | null;
   burst: number | null;
@@ -66,6 +82,8 @@ export function emptyModel(): ConnectionModel {
     headerValue: '',
     headers: [],
     query: [],
+    secretHeaders: [],
+    secretQuery: [],
     timeout: '',
     qps: null,
     burst: null,
@@ -95,6 +113,8 @@ export function fromConnection(c: Connection): ConnectionModel {
     header: cfg.auth?.header ?? '',
     headers: pairs(cfg.headers),
     query: pairs(cfg.query),
+    secretHeaders: storedRows(c, 'secret_headers.'),
+    secretQuery: storedRows(c, 'secret_query.'),
     timeout: cfg.timeout ?? '',
     qps: cfg.rate_limit?.qps ?? null,
     burst: cfg.rate_limit?.burst ?? null,
@@ -120,6 +140,14 @@ export function toConfig(m: ConnectionModel): Record<string, any> {
       Object.fromEntries(ps.filter((p) => p.key.trim()).map((p) => [p.key.trim(), p.value]));
     if (m.headers.some((p) => p.key.trim())) cfg['headers'] = pairs(m.headers);
     if (m.query.some((p) => p.key.trim())) cfg['query'] = pairs(m.query);
+    // Secret entries: only typed values are sent. A stored entry left blank is
+    // kept by the server; removing one goes through clearSecrets.
+    const typed = (rows: SecretRow[]) =>
+      Object.fromEntries(
+        rows.filter((r) => r.key.trim() && r.value).map((r) => [r.key.trim(), r.value]),
+      );
+    if (Object.keys(typed(m.secretHeaders)).length) cfg['secret_headers'] = typed(m.secretHeaders);
+    if (Object.keys(typed(m.secretQuery)).length) cfg['secret_query'] = typed(m.secretQuery);
     if (m.qps) cfg['rate_limit'] = { qps: m.qps, ...(m.burst ? { burst: m.burst } : {}) };
     if (m.caPem.trim()) cfg['tls'] = { ca_pem: m.caPem };
     if (m.authType) {
@@ -364,6 +392,48 @@ export function toConfig(m: ConnectionModel): Record<string, any> {
               </button>
             </div>
           }
+          @for (group of secretGroups; track group.key) {
+            <div>
+              <p class="label">{{ group.label }}</p>
+              <p class="hint !mt-0 mb-2">
+                Encrypted and never shown again. Use these for API keys passed as a
+                {{ group.single }}.
+              </p>
+              @for (r of m[group.key]; track $index) {
+                <div class="mb-2 flex items-center gap-2">
+                  <input
+                    class="input font-mono"
+                    [name]="group.key + 'k' + $index"
+                    [(ngModel)]="r.key"
+                    [disabled]="r.stored"
+                    placeholder="name"
+                  />
+                  <input
+                    class="input font-mono"
+                    type="password"
+                    autocomplete="off"
+                    [name]="group.key + 'v' + $index"
+                    [(ngModel)]="r.value"
+                    [placeholder]="r.stored ? '•••••••• stored — leave blank to keep' : 'value'"
+                  />
+                  <button
+                    class="btn btn-sm"
+                    type="button"
+                    (click)="removeSecretRow(group.key, group.prefix, $index)"
+                  >
+                    Remove
+                  </button>
+                </div>
+              }
+              <button
+                class="btn btn-sm"
+                type="button"
+                (click)="m[group.key].push({ key: '', value: '', stored: false })"
+              >
+                Add secret {{ group.single }}
+              </button>
+            </div>
+          }
           <div>
             <label class="label" for="c-ca">Extra trusted CA (PEM)</label>
             <textarea
@@ -514,6 +584,29 @@ export class ConnectionForm implements OnInit {
   readonly saving = signal(false);
   readonly testing = signal(false);
   readonly testResult = signal<TestResult | null>(null);
+  readonly secretGroups = [
+    {
+      key: 'secretHeaders' as const,
+      prefix: 'secret_headers.',
+      label: 'Secret headers',
+      single: 'header',
+    },
+    {
+      key: 'secretQuery' as const,
+      prefix: 'secret_query.',
+      label: 'Secret query parameters',
+      single: 'parameter',
+    },
+  ];
+
+  /** Removing a stored entry clears it on the server; a new one is just dropped. */
+  removeSecretRow(key: 'secretHeaders' | 'secretQuery', prefix: string, i: number): void {
+    const [row] = this.m[key].splice(i, 1);
+    if (row?.stored && !this.clearSecrets().includes(prefix + row.key)) {
+      this.clearSecrets.update((all) => [...all, prefix + row.key]);
+    }
+  }
+
   readonly pairGroups = [
     { key: 'headers' as const, label: 'Headers', single: 'header' },
     { key: 'query' as const, label: 'Query parameters', single: 'parameter' },

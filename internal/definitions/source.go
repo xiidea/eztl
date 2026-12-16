@@ -84,10 +84,26 @@ func (d DatabaseSource) Load(ctx context.Context) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("load pipelines: %w", err)
 	}
+	var values map[string]string // decrypted lazily, only if a pipeline references a secret
 	for _, p := range pipes {
-		if p.Enabled {
-			s.Pipelines = append(s.Pipelines, p.Spec)
+		if !p.Enabled {
+			continue
 		}
+		spec := p.Spec
+		if len(SecretRefs(spec)) > 0 {
+			if values == nil {
+				if values, err = d.Repo.SecretValues(ctx); err != nil {
+					s.Errors["pipeline:"+p.ID] = "named secrets unavailable: " + err.Error()
+					values = nil
+					continue
+				}
+			}
+			if spec, err = ResolveSecretRefs(spec, values); err != nil {
+				s.Errors["pipeline:"+p.ID] = err.Error()
+				continue
+			}
+		}
+		s.Pipelines = append(s.Pipelines, spec)
 	}
 	return s, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -171,5 +172,112 @@ func TestDatabaseSourceFileConnectionsWin(t *testing.T) {
 	snap, err := definitions.DatabaseSource{Repo: repo, FileConns: file}.Load(ctx)
 	if err != nil || snap.Connections["state"].Type != "sqlite" || snap.Errors["connection:state"] == "" {
 		t.Fatalf("snapshot %+v %v", snap, err)
+	}
+}
+
+func TestSecretHeadersAndQueryAreEncrypted(t *testing.T) {
+	for _, ns := range testutil.Stores(t) {
+		t.Run(ns.Name, func(t *testing.T) {
+			repo := definitions.NewRepo(ns.Store, keyring(t))
+			cc := config.ConnectionConfig{Type: "http", BaseURL: "https://api.example.com",
+				SecretHeaders: map[string]string{"X-Api-Key": "hdr-secret-1"},
+				SecretQuery:   map[string]string{"api_key": "qry-secret-2", "sig": "qry-secret-3"}}
+			cc.Normalize()
+			rec, err := repo.CreateConnection(ctx, "keys", "", cc, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "[secret_headers.X-Api-Key secret_query.api_key secret_query.sig]"
+			if fmt.Sprint(rec.SecretsSet) != want || rec.Config.SecretHeaders != nil {
+				t.Fatalf("secrets set %v, config %+v", rec.SecretsSet, rec.Config)
+			}
+			var cfg, sec string
+			_ = ns.DB.QueryRow(`SELECT config, secrets FROM `+ns.Store.Prefix()+`connections WHERE name = 'keys'`).Scan(&cfg, &sec)
+			for _, plain := range []string{"hdr-secret-1", "qry-secret-2", "qry-secret-3"} {
+				if strings.Contains(cfg, plain) || strings.Contains(sec, plain) {
+					t.Fatalf("plaintext %q stored", plain)
+				}
+			}
+			// Omitting entries keeps them; clearing removes only the named one.
+			upd := config.ConnectionConfig{Type: "http", BaseURL: "https://api.example.com/v2"}
+			upd.Normalize()
+			if _, err := repo.UpdateConnection(ctx, "keys", "", upd, []string{"secret_query.sig"}, 0, "b"); err != nil {
+				t.Fatal(err)
+			}
+			full, _ := repo.GetConnection(ctx, "keys", true)
+			if full.Config.SecretHeaders["X-Api-Key"] != "hdr-secret-1" || full.Config.SecretQuery["api_key"] != "qry-secret-2" {
+				t.Fatalf("kept entries: %+v", full.Config)
+			}
+			if _, still := full.Config.SecretQuery["sig"]; still {
+				t.Fatal("cleared entry still present")
+			}
+		})
+	}
+}
+
+func TestNamedSecrets(t *testing.T) {
+	for _, ns := range testutil.Stores(t) {
+		t.Run(ns.Name, func(t *testing.T) {
+			repo := definitions.NewRepo(ns.Store, keyring(t))
+			rec, err := repo.CreateSecret(ctx, "pii-salt", "salt for email hashes", "pepper-1", "alice")
+			if err != nil || rec.Version != 1 {
+				t.Fatalf("create: %+v %v", rec, err)
+			}
+			var raw string
+			_ = ns.DB.QueryRow(`SELECT value FROM ` + ns.Store.Prefix() + `secrets WHERE name = 'pii-salt'`).Scan(&raw)
+			if strings.Contains(raw, "pepper-1") {
+				t.Fatal("secret stored in plain text")
+			}
+			if _, err := repo.CreateSecret(ctx, "pii-salt", "", "x", "a"); !errors.Is(err, definitions.ErrExists) {
+				t.Fatalf("duplicate: %v", err)
+			}
+
+			p := pipeline("hashing", "crm")
+			p.Transforms = []config.PluginConfig{{Type: "mask", Options: map[string]any{"fields": []any{"email"}, "strategy": "hash", "salt": "${secret:pii-salt}"}}}
+			if got := definitions.SecretRefs(p); fmt.Sprint(got) != "[pii-salt]" {
+				t.Fatalf("refs %v", got)
+			}
+			values, err := repo.SecretValues(ctx)
+			if err != nil || values["pii-salt"] != "pepper-1" {
+				t.Fatalf("values %v %v", values, err)
+			}
+			resolved, err := definitions.ResolveSecretRefs(p, values)
+			if err != nil || resolved.Transforms[0].Options["salt"] != "pepper-1" || p.Transforms[0].Options["salt"] != "${secret:pii-salt}" {
+				t.Fatalf("resolve must substitute on a copy: %v / %v (%v)", resolved.Transforms[0].Options, p.Transforms[0].Options, err)
+			}
+			if _, err := definitions.ResolveSecretRefs(p, map[string]string{}); err == nil || !strings.Contains(err.Error(), "pii-salt") {
+				t.Fatalf("missing secret: %v", err)
+			}
+
+			// Referenced: cannot be deleted. Rotation bumps the definitions revision.
+			_, _ = repo.CreateConnection(ctx, "crm", "", httpConn("t"), "a")
+			if _, err := repo.CreatePipeline(ctx, p, "", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.DeleteSecret(ctx, "pii-salt", 0, "a"); !errors.Is(err, definitions.ErrInUse) {
+				t.Fatalf("delete in use: %v", err)
+			}
+			rev, _ := repo.Revision(ctx)
+			if rec, err = repo.UpdateSecret(ctx, "pii-salt", "rotated", "pepper-2", 1, "bob"); err != nil || rec.Version != 2 {
+				t.Fatalf("rotate: %+v %v", rec, err)
+			}
+			if rev2, _ := repo.Revision(ctx); rev2 <= rev {
+				t.Fatal("rotation must bump the revision so workers reload")
+			}
+			snap, err := definitions.DatabaseSource{Repo: repo}.Load(ctx)
+			if err != nil || len(snap.Pipelines) != 1 || snap.Pipelines[0].Transforms[0].Options["salt"] != "pepper-2" {
+				t.Fatalf("snapshot must resolve the rotated value: %+v %v", snap.Pipelines, err)
+			}
+			// A pipeline with an unknown reference is skipped and reported, not fatal.
+			p2 := pipeline("broken", "crm")
+			p2.Source.Options["path"] = "/x?k=${secret:nope}"
+			if _, err := repo.CreatePipeline(ctx, p2, "", "a"); err != nil {
+				t.Fatal(err)
+			}
+			snap, _ = definitions.DatabaseSource{Repo: repo}.Load(ctx)
+			if len(snap.Pipelines) != 1 || !strings.Contains(snap.Errors["pipeline:broken"], "nope") {
+				t.Fatalf("unknown secret must skip the pipeline: %+v", snap.Errors)
+			}
+		})
 	}
 }

@@ -26,10 +26,15 @@ and `/readyz` needs `Authorization: Bearer <token>`. The token comes from a loca
   `PUT`/`DELETE` and enable/disable. If someone else changed the definition in between, you get
   `409` ([version-conflict](#version-conflict)) instead of silently overwriting their change.
   Without `If-Match` the write is unconditional.
-- **Secrets are write-only.** `dsn`, `auth.token`, `auth.password` and `auth.value` are encrypted
-  before they are stored and never returned. Responses only report which are set
-  (`"secrets": {"auth.token": true}`). On update, omit a secret to keep it, or name it in
+- **Secrets are write-only.** `dsn`, `auth.token`, `auth.password`, `auth.value` and every entry
+  of `secret_headers` / `secret_query` are encrypted before they are stored and never returned.
+  Responses only report which are set (`"secrets": {"auth.token": true,
+  "secret_headers.X-Api-Key": true}`). On update, omit a secret to keep it, or name it in
   `clearSecrets` to remove it.
+- **Named secrets** hold other sensitive values (e.g. a hashing salt). Pipeline specs reference
+  them as `${secret:name}`, and workers resolve them when loading the pipeline, so specs never
+  contain the value. Because a spec is readable by every role, inline REST `auth` and literal
+  `mask` salts are rejected with [validation](#validation).
 - **Errors** are RFC 9457 `application/problem+json` documents. Validation failures carry
   field-level `errors`.
 - **Changes are live.** Workers pick up every definition change within their `poll_interval`.
@@ -50,6 +55,8 @@ and `/readyz` needs `Authorization: Bearer <token>`. The token comes from a loca
 | `POST /connections/test` | ADMIN | Test unsaved settings |
 | `GET, PUT, DELETE /connections/{name}` | READ_ONLY / ADMIN | Read / replace / delete (refused while pipelines use it) |
 | `POST /connections/{name}/test` | ADMIN | DB ping + `SELECT 1`, or one `GET` of `base_url` |
+| `GET /secrets`, `GET /secrets/{name}` | READ_ONLY | Named secrets: metadata, reference and users (never the value) |
+| `POST /secrets`, `PUT/DELETE /secrets/{name}` | ADMIN | Create / rotate or re-describe / delete (refused while referenced) |
 | `GET /pipelines` | READ_ONLY | Pipelines with last run, lease holder, next run, 24h stats |
 | `POST /pipelines` | ADMIN | Create (deep-validated) |
 | `POST /pipelines/validate` | READ_ONLY | Validate without saving (always `200`) |

@@ -540,11 +540,12 @@ export class SourceEditor {
                 class="input font-mono"
                 [(ngModel)]="t['salt']"
                 [ngModelOptions]="{ standalone: true }"
-                placeholder="a long random secret"
+                [placeholder]="saltExample"
               />
               <p class="hint">
-                Without a salt, low-entropy values (emails, phones) can be brute-forced from their
-                hash.
+                Store the salt under Secrets and reference it as <code>{{ saltExample }}</code>
+                (literal salts are rejected). Without a salt, low-entropy values (emails, phones)
+                can be brute-forced from their hash.
               </p>
             </div>
           }
@@ -568,6 +569,7 @@ export class SourceEditor {
 })
 export class TransformEditor {
   readonly tf = input.required<Doc>();
+  readonly saltExample = '${secret:pii-salt}';
   readonly types = TRANSFORM_TYPES;
   readonly ops = FILTER_OPS;
   readonly castTypes = CAST_TYPES;

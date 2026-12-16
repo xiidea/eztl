@@ -4,8 +4,11 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -39,9 +42,13 @@ type ConnectionConfig struct {
 	ConnMaxIdleTime time.Duration `yaml:"conn_max_idle_time,omitempty"`
 
 	// HTTP
-	BaseURL         string            `yaml:"base_url,omitempty"`
-	Headers         map[string]string `yaml:"headers,omitempty"`
-	Query           map[string]string `yaml:"query,omitempty"`
+	BaseURL string            `yaml:"base_url,omitempty"`
+	Headers map[string]string `yaml:"headers,omitempty"`
+	Query   map[string]string `yaml:"query,omitempty"`
+	// SecretHeaders / SecretQuery are sent like Headers / Query but stored
+	// encrypted and never returned (API keys passed as a header or parameter).
+	SecretHeaders   map[string]string `yaml:"secret_headers,omitempty"`
+	SecretQuery     map[string]string `yaml:"secret_query,omitempty"`
 	Auth            HTTPAuth          `yaml:"auth,omitempty"`
 	Timeout         time.Duration     `yaml:"timeout,omitempty"`
 	RateLimit       ratelimit.Config  `yaml:"rate_limit,omitempty"` // shared by every pipeline using this connection
@@ -64,8 +71,42 @@ type HTTPTLS struct {
 	CAPEM string `yaml:"ca_pem,omitempty"` // extra trusted CA certificates (PEM)
 }
 
-// SecretPaths are the fields stored encrypted and never returned by the API.
+// SecretPaths are the fixed fields stored encrypted and never returned by the
+// API. Entries of secret_headers / secret_query are secret too, addressed as
+// "secret_headers.<name>" and "secret_query.<name>" (see SecretFields).
 var SecretPaths = []string{"dsn", "auth.token", "auth.password", "auth.value"}
+
+const (
+	secretHeaderPrefix = "secret_headers."
+	secretQueryPrefix  = "secret_query."
+)
+
+// IsSecretPath reports whether p addresses a secret field.
+func IsSecretPath(p string) bool {
+	if slices.Contains(SecretPaths, p) {
+		return true
+	}
+	for _, prefix := range []string{secretHeaderPrefix, secretQueryPrefix} {
+		if name, ok := strings.CutPrefix(p, prefix); ok && name != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// SecretFields lists the fixed secret paths plus one per secret header/query
+// entry present, sorted.
+func (c *ConnectionConfig) SecretFields() []string {
+	out := append([]string(nil), SecretPaths...)
+	for k := range c.SecretHeaders {
+		out = append(out, secretHeaderPrefix+k)
+	}
+	for k := range c.SecretQuery {
+		out = append(out, secretQueryPrefix+k)
+	}
+	sort.Strings(out)
+	return out
+}
 
 // Secret returns the value of a secret field.
 func (c *ConnectionConfig) Secret(path string) string {
@@ -79,10 +120,16 @@ func (c *ConnectionConfig) Secret(path string) string {
 	case "auth.value":
 		return c.Auth.Value
 	}
+	if name, ok := strings.CutPrefix(path, secretHeaderPrefix); ok {
+		return c.SecretHeaders[name]
+	}
+	if name, ok := strings.CutPrefix(path, secretQueryPrefix); ok {
+		return c.SecretQuery[name]
+	}
 	return ""
 }
 
-// SetSecret sets a secret field.
+// SetSecret sets a secret field; an empty value removes a header/query entry.
 func (c *ConnectionConfig) SetSecret(path, v string) {
 	switch path {
 	case "dsn":
@@ -94,6 +141,34 @@ func (c *ConnectionConfig) SetSecret(path, v string) {
 	case "auth.value":
 		c.Auth.Value = v
 	}
+	setEntry := func(m *map[string]string, name string) {
+		if v == "" {
+			delete(*m, name)
+			if len(*m) == 0 {
+				*m = nil
+			}
+			return
+		}
+		if *m == nil {
+			*m = map[string]string{}
+		}
+		(*m)[name] = v
+	}
+	if name, ok := strings.CutPrefix(path, secretHeaderPrefix); ok && name != "" {
+		setEntry(&c.SecretHeaders, name)
+	}
+	if name, ok := strings.CutPrefix(path, secretQueryPrefix); ok && name != "" {
+		setEntry(&c.SecretQuery, name)
+	}
+}
+
+// WithoutSecrets returns a copy with every secret field removed.
+func (c ConnectionConfig) WithoutSecrets() ConnectionConfig {
+	c.DSN, c.Auth.Token, c.Auth.Password, c.Auth.Value = "", "", "", ""
+	c.SecretHeaders, c.SecretQuery = nil, nil
+	// Maps are shared with the original; copy the non-secret ones defensively.
+	c.Headers, c.Query = maps.Clone(c.Headers), maps.Clone(c.Query)
+	return c
 }
 
 // Kind returns the normalised connection type ("" if unknown).
@@ -137,6 +212,9 @@ func (c *ConnectionConfig) Normalize() {
 	}
 }
 
+// headerNameRe is an RFC 9110 field-name token.
+var headerNameRe = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
+
 var connNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 // ValidName checks a connection name (also used as an API path segment).
@@ -160,8 +238,8 @@ func (c *ConnectionConfig) Validate() error {
 		if c.ConnMaxLifetime < 0 || c.ConnMaxIdleTime < 0 {
 			add("conn lifetimes must be >= 0")
 		}
-		if c.BaseURL != "" || c.Auth.Type != "" {
-			add("base_url/auth only apply to http connections")
+		if c.BaseURL != "" || c.Auth.Type != "" || len(c.SecretHeaders)+len(c.SecretQuery) > 0 {
+			add("base_url/auth/secret_headers/secret_query only apply to http connections")
 		}
 	case c.Type == ConnHTTP:
 		u, err := url.Parse(c.BaseURL)
@@ -178,6 +256,30 @@ func (c *ConnectionConfig) Validate() error {
 		}
 		if err := c.RateLimit.Validate(); err != nil {
 			errs = append(errs, err)
+		}
+		for name, v := range c.SecretHeaders {
+			if !headerNameRe.MatchString(name) {
+				add("secret_headers: invalid header name %q", name)
+			}
+			if v == "" {
+				add("secret_headers.%s: a value is required", name)
+			}
+			for h := range c.Headers {
+				if strings.EqualFold(h, name) {
+					add("header %q is both in headers and secret_headers", name)
+				}
+			}
+		}
+		for name, v := range c.SecretQuery {
+			if strings.TrimSpace(name) == "" {
+				add("secret_query: empty parameter name")
+			}
+			if v == "" {
+				add("secret_query.%s: a value is required", name)
+			}
+			if _, dup := c.Query[name]; dup {
+				add("query parameter %q is both in query and secret_query", name)
+			}
 		}
 		if c.TLS.CAPEM != "" && !x509.NewCertPool().AppendCertsFromPEM([]byte(c.TLS.CAPEM)) {
 			add("tls.ca_pem contains no valid PEM certificate")

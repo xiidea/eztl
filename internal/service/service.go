@@ -61,11 +61,66 @@ func ValidateConnection(name string, cc config.ConnectionConfig) error {
 // ValidatePipeline deep-validates a pipeline against the known connections
 // (plus extra, e.g. connections being imported in the same batch).
 func (s *Service) ValidatePipeline(ctx context.Context, pc config.PipelineConfig, extra map[string]config.ConnectionConfig) error {
+	if err := PolicyProblems(pc); err != nil {
+		return err
+	}
+	resolved, err := s.resolve(ctx, pc)
+	if err != nil {
+		return err
+	}
 	conns, err := s.Connections(ctx, extra)
 	if err != nil {
 		return err
 	}
-	return app.ValidatePipeline(s.Registry, conns, pc, s.Log)
+	return app.ValidatePipeline(s.Registry, conns, resolved, s.Log)
+}
+
+// resolve substitutes ${secret:name} references with their stored values.
+func (s *Service) resolve(ctx context.Context, pc config.PipelineConfig) (config.PipelineConfig, error) {
+	return s.resolveWith(ctx, pc, nil)
+}
+
+// resolveWith is resolve with extra (not yet stored) secret values taking precedence.
+func (s *Service) resolveWith(ctx context.Context, pc config.PipelineConfig, extra map[string]string) (config.PipelineConfig, error) {
+	if len(definitions.SecretRefs(pc)) == 0 {
+		return pc, nil
+	}
+	values, err := s.Repo.SecretValues(ctx)
+	if err != nil {
+		return pc, err
+	}
+	for k, v := range extra {
+		values[k] = v
+	}
+	return definitions.ResolveSecretRefs(pc, values)
+}
+
+// PolicyProblems rejects the two ways a credential would otherwise be stored
+// in plain text inside a database-managed pipeline spec (which the API returns
+// to readers): inline REST credentials and a literal mask salt.
+func PolicyProblems(pc config.PipelineConfig) error {
+	var errs []error
+	if pc.Source.Type == "rest" {
+		if _, inline := pc.Source.Options["auth"]; inline {
+			errs = append(errs, errors.New("source.auth: inline credentials are not stored in pipelines; "+
+				"create an http connection with the credentials and set source.connection"))
+		}
+	}
+	for i, t := range pc.Transforms {
+		if t.Type != "mask" {
+			continue
+		}
+		if salt, ok := t.Options["salt"].(string); ok && salt != "" && !isSingleSecretRef(salt) {
+			errs = append(errs, fmt.Errorf("transforms[%d].salt: store the salt as a secret and reference it, e.g. %s",
+				i, definitions.SecretRef("pii-salt")))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func isSingleSecretRef(s string) bool {
+	refs := definitions.SecretRefs(config.PipelineConfig{Source: config.PluginConfig{Options: map[string]any{"v": s}}})
+	return len(refs) == 1 && s == definitions.SecretRef(refs[0])
 }
 
 // ImportResult reports what an import did (or would do, for a dry run).
@@ -82,6 +137,28 @@ type ImportResult struct {
 // empty on an existing connection keep their stored value.
 func (s *Service) Import(ctx context.Context, defs *config.Definitions, actor string, dryRun bool) (ImportResult, error) {
 	res := ImportResult{Skipped: map[string]string{}, Problems: map[string]string{}, DryRun: dryRun}
+
+	// Named secrets first: pipelines in the same import may reference them.
+	storedSecrets := map[string]bool{}
+	if recs, err := s.Repo.ListSecrets(ctx); err == nil {
+		for _, r := range recs {
+			storedSecrets[r.Name] = true
+		}
+	} else {
+		return res, err
+	}
+	newSecretValues := map[string]string{}
+	for name, sd := range defs.Secrets {
+		switch {
+		case !config.ValidName(name):
+			res.Problems["secret:"+name] = "invalid name (lowercase letters, digits, '-', '_')"
+		case sd.Value == "" && !storedSecrets[name]:
+			res.Problems["secret:"+name] = "a value is required for a new secret (e.g. value: \"${MY_ENV_VAR}\")"
+		case sd.Value != "":
+			newSecretValues[name] = sd.Value
+		}
+	}
+
 	conns := map[string]config.ConnectionConfig{}
 	for name, cc := range defs.Connections {
 		if _, owned := s.FileConns[name]; owned {
@@ -123,7 +200,16 @@ func (s *Service) Import(ctx context.Context, defs *config.Definitions, actor st
 			continue
 		}
 		seen[pc.ID] = true
-		if err := app.ValidatePipeline(s.Registry, allConns, pc, s.Log); err != nil {
+		if err := PolicyProblems(pc); err != nil {
+			res.Problems[key] = err.Error()
+			continue
+		}
+		resolved, err := s.resolveWith(ctx, pc, newSecretValues)
+		if err != nil {
+			res.Problems[key] = err.Error()
+			continue
+		}
+		if err := app.ValidatePipeline(s.Registry, allConns, resolved, s.Log); err != nil {
 			res.Problems[key] = err.Error()
 		}
 	}
@@ -136,7 +222,11 @@ func (s *Service) Import(ctx context.Context, defs *config.Definitions, actor st
 			}
 			for name := range conns {
 				if usesConnection(p.Spec, name) {
-					if err := app.ValidatePipeline(s.Registry, allConns, p.Spec, s.Log); err != nil {
+					spec, err := s.resolve(ctx, p.Spec)
+					if err == nil {
+						err = app.ValidatePipeline(s.Registry, allConns, spec, s.Log)
+					}
+					if err != nil {
 						res.Problems["pipeline:"+p.ID] = "would break: " + err.Error()
 					}
 					break
@@ -148,6 +238,38 @@ func (s *Service) Import(ctx context.Context, defs *config.Definitions, actor st
 	}
 	if len(res.Problems) > 0 {
 		return res, errors.New("import rejected: fix the reported problems")
+	}
+
+	secretNames := make([]string, 0, len(defs.Secrets))
+	for n := range defs.Secrets {
+		secretNames = append(secretNames, n)
+	}
+	sort.Strings(secretNames)
+	for _, name := range secretNames {
+		sd := defs.Secrets[name]
+		if storedSecrets[name] {
+			res.Updated = append(res.Updated, "secret:"+name)
+			if !dryRun {
+				cur, err := s.Repo.GetSecret(ctx, name)
+				if err != nil {
+					return res, err
+				}
+				desc := sd.Description
+				if desc == "" {
+					desc = cur.Description
+				}
+				if _, err := s.Repo.UpdateSecret(ctx, name, desc, sd.Value, 0, actor); err != nil {
+					return res, fmt.Errorf("secret %s: %w", name, err)
+				}
+			}
+			continue
+		}
+		res.Created = append(res.Created, "secret:"+name)
+		if !dryRun {
+			if _, err := s.Repo.CreateSecret(ctx, name, sd.Description, sd.Value, actor); err != nil {
+				return res, fmt.Errorf("secret %s: %w", name, err)
+			}
+		}
 	}
 
 	names := make([]string, 0, len(conns))
@@ -225,17 +347,34 @@ func (s *Service) Export(ctx context.Context) ([]byte, error) {
 	}
 	header := "# Easy ETL definitions export. Secrets are omitted: existing values are kept on\n" +
 		"# re-import; for a fresh database add them back, e.g. token: \"${CRM_TOKEN}\".\n"
+	secrets, err := s.Repo.ListSecrets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(secrets) > 0 {
+		// Names and descriptions only: values never leave the server.
+		header += "# Named secrets are listed without values: re-import keeps the stored ones; for a\n" +
+			"# fresh database set value: \"${ENV_VAR}\" and run `eztl import`.\n"
+		out.Secrets = map[string]config.SecretDefinition{}
+		for _, sec := range secrets {
+			out.Secrets[sec.Name] = config.SecretDefinition{Description: sec.Description}
+		}
+	}
 	b, err := yaml.Marshal(out)
 	return append([]byte(header), b...), err
 }
 
 // Preview samples what a pipeline would load (see app.Preview).
 func (s *Service) Preview(ctx context.Context, pc config.PipelineConfig, limit int) (app.PreviewResult, error) {
+	resolved, err := s.resolve(ctx, pc)
+	if err != nil {
+		return app.PreviewResult{}, err
+	}
 	conns, err := s.Connections(ctx, nil)
 	if err != nil {
 		return app.PreviewResult{}, err
 	}
-	return app.Preview(ctx, s.Registry, conns, pc, limit, s.Log)
+	return app.Preview(ctx, s.Registry, conns, resolved, limit, s.Log)
 }
 
 // DependentProblems re-validates every stored pipeline that references the
@@ -255,7 +394,12 @@ func (s *Service) DependentProblems(ctx context.Context, name string, cc config.
 		if !usesConnection(p.Spec, name) {
 			continue
 		}
-		if err := app.ValidatePipeline(s.Registry, conns, p.Spec, s.Log); err != nil {
+		spec, err := s.resolve(ctx, p.Spec)
+		if err != nil {
+			problems[p.ID] = err.Error()
+			continue
+		}
+		if err := app.ValidatePipeline(s.Registry, conns, spec, s.Log); err != nil {
 			problems[p.ID] = err.Error()
 		}
 	}

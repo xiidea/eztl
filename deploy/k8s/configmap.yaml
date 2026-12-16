@@ -48,6 +48,10 @@ data:
   # Secrets referenced here come from the eztl-admin-secrets Secret and are
   # stored encrypted; afterwards manage everything in the console.
   definitions.yaml: |
+    secrets:
+      pii-salt:
+        description: HMAC salt for hashing customer emails
+        value: "${ETL_PII_SALT}"
     connections:
       app_db:
         type: postgres
@@ -89,7 +93,9 @@ data:
           - type: mask
             fields: [email]
             strategy: hash
-            salt: "${ETL_PII_SALT}"
+            # Named secret (defined above; also manageable under Secrets in the
+            # console). Literal salts are rejected for stored pipelines.
+            salt: "${secret:pii-salt}"
         destination:
           type: rdbms
           connection: warehouse

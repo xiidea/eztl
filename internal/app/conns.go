@@ -244,8 +244,14 @@ func OpenHTTP(name string, cc config.ConnectionConfig) (ports.HTTPConn, *http.Tr
 	case "header":
 		headers.Set(a.Header, a.Value)
 	}
+	for k, v := range cc.SecretHeaders { // validated not to overlap cc.Headers
+		headers.Set(k, v)
+	}
 	query := url.Values{}
 	for k, v := range cc.Query {
+		query.Set(k, v)
+	}
+	for k, v := range cc.SecretQuery {
 		query.Set(k, v)
 	}
 	return ports.HTTPConn{

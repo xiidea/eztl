@@ -137,6 +137,20 @@ var migrations = []migration{
 )`,
 		`CREATE INDEX IF NOT EXISTS {p}audit_log_at_idx ON {p}audit_log (at)`,
 	}},
+	{5, "named secrets", []string{
+		// Values referenced from pipeline specs as ${secret:name}; sealed like
+		// connection secrets, never returned by the API.
+		`CREATE TABLE IF NOT EXISTS {p}secrets (
+  name        VARCHAR(128) PRIMARY KEY,
+  description TEXT         NOT NULL,
+  value       TEXT         NOT NULL,
+  version     BIGINT       NOT NULL,
+  created_at  BIGINT       NOT NULL,
+  created_by  VARCHAR(255) NOT NULL,
+  updated_at  BIGINT       NOT NULL,
+  updated_by  VARCHAR(255) NOT NULL
+)`,
+	}},
 }
 
 // SchemaVersion is the latest migration this build knows.
