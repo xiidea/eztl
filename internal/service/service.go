@@ -209,3 +209,12 @@ func (s *Service) Export(ctx context.Context) ([]byte, error) {
 	b, err := yaml.Marshal(out)
 	return append([]byte(header), b...), err
 }
+
+// Preview samples what a pipeline would load (see app.Preview).
+func (s *Service) Preview(ctx context.Context, pc config.PipelineConfig, limit int) (app.PreviewResult, error) {
+	conns, err := s.Connections(ctx, nil)
+	if err != nil {
+		return app.PreviewResult{}, err
+	}
+	return app.Preview(ctx, s.Registry, conns, pc, limit, s.Log)
+}

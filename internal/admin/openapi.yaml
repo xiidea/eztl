@@ -1,0 +1,573 @@
+openapi: 3.1.0
+info:
+  title: Easy ETL admin API
+  version: "1"
+  description: |
+    Manage connections and pipelines, follow runs and workers, administer local
+    accounts. Served by `eztl admin`; shares only the state database with workers.
+
+    **Auth.** Send `Authorization: Bearer <token>`. Tokens come from
+    `POST /auth/login` (local accounts) or your OIDC provider. Roles:
+    `READ_ONLY` (view; also caps any other role at view), `OPERATOR`
+    (enable/disable, run now), `ADMIN` (manage definitions, reset checkpoints,
+    import/export, audit), `SUPER_ADMIN` (everything, including local users).
+
+    **Errors** are `application/problem+json` (RFC 9457); validation failures
+    (422) list field-level `errors`.
+
+    **Concurrency.** Reads return an `ETag` (`"v<version>"`). Send it back as
+    `If-Match` on `PUT`/`DELETE`/enable/disable; a stale version returns 409.
+
+    **Secrets** (`dsn`, `auth.token`, `auth.password`, `auth.value`) are
+    write-only: responses only report which are set. Omit a secret on update to
+    keep it; list it in `clearSecrets` to remove it.
+  license: { name: See repository }
+servers:
+  - url: /api/v1
+security:
+  - bearer: []
+tags:
+  - name: Authentication
+  - name: Local users
+  - name: Connections
+  - name: Pipelines
+  - name: Runs
+  - name: System
+paths:
+  /auth/methods:
+    get:
+      tags: [Authentication]
+      summary: Enabled sign-in methods (unauthenticated)
+      security: []
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AuthMethods" } } } }
+  /auth/login:
+    post:
+      tags: [Authentication]
+      summary: Exchange a local username and password for a token (unauthenticated, rate limited)
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/LoginRequest" } } }
+      responses:
+        "200": { description: Token, content: { application/json: { schema: { $ref: "#/components/schemas/Token" } } } }
+        "401": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+  /auth/me:
+    get:
+      tags: [Authentication]
+      summary: The authenticated principal
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Principal" } } } }
+  /local-users:
+    get:
+      tags: [Local users]
+      summary: List local accounts (SUPER_ADMIN)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/User" } } } } }
+    post:
+      tags: [Local users]
+      summary: Create an account (must change its password at first sign-in)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UserCreate" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /local-users/{id}:
+    parameters: [{ $ref: "#/components/parameters/UserId" }]
+    get:
+      tags: [Local users]
+      summary: Get an account
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+    put:
+      tags: [Local users]
+      summary: Update profile, roles, enabled (role/status changes revoke the account's tokens)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UserUpdate" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "409": { description: Would remove the last enabled SUPER_ADMIN, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+    delete:
+      tags: [Local users]
+      summary: Delete an account (never the last enabled SUPER_ADMIN)
+      responses:
+        "204": { description: Deleted }
+        "409": { $ref: "#/components/responses/Problem" }
+  /local-users/{id}/password:
+    parameters: [{ $ref: "#/components/parameters/UserId" }]
+    put:
+      tags: [Local users]
+      summary: Change own password (current required; returns a new token) or reset another's (SUPER_ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 12 }
+      responses:
+        "200": { description: Own password changed; all previous tokens revoked, content: { application/json: { schema: { $ref: "#/components/schemas/Token" } } } }
+        "204": { description: Another account's password reset }
+        "422": { $ref: "#/components/responses/Problem" }
+  /connections:
+    get:
+      tags: [Connections]
+      summary: List connections (database-managed, plus read-only ones from the worker config)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Connection" } } } } }
+    post:
+      tags: [Connections]
+      summary: Create a connection (ADMIN)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ConnectionWrite" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Connection" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /connections/test:
+    post:
+      tags: [Connections]
+      summary: Test unsaved settings (blank secrets of an existing connection fall back to stored ones)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ConnectionWrite" } } } }
+      responses:
+        "200": { description: Result, content: { application/json: { schema: { $ref: "#/components/schemas/TestResult" } } } }
+  /connections/{name}:
+    parameters: [{ $ref: "#/components/parameters/ConnectionName" }]
+    get:
+      tags: [Connections]
+      summary: Get a connection
+      responses:
+        "200": { description: OK, headers: { ETag: { schema: { type: string } } }, content: { application/json: { schema: { $ref: "#/components/schemas/Connection" } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+    put:
+      tags: [Connections]
+      summary: Replace a connection's settings (workers hot-reload)
+      parameters: [{ $ref: "#/components/parameters/IfMatch" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ConnectionWrite" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Connection" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [Connections]
+      summary: Delete a connection no pipeline uses
+      parameters: [{ $ref: "#/components/parameters/IfMatch" }]
+      responses:
+        "204": { description: Deleted }
+        "409": { description: In use or version conflict, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+  /connections/{name}/test:
+    parameters: [{ $ref: "#/components/parameters/ConnectionName" }]
+    post:
+      tags: [Connections]
+      summary: Test a saved connection (DB ping + SELECT 1, or one GET of base_url)
+      responses:
+        "200": { description: Result, content: { application/json: { schema: { $ref: "#/components/schemas/TestResult" } } } }
+  /pipelines:
+    get:
+      tags: [Pipelines]
+      summary: List pipelines with last run, lease, next run and 24h stats
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Pipeline" } } } } }
+    post:
+      tags: [Pipelines]
+      summary: Create a pipeline (deep-validated against real adapters and connections)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PipelineWrite" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Pipeline" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+  /pipelines/validate:
+    post:
+      tags: [Pipelines]
+      summary: Validate a definition without saving (always 200)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PipelineWrite" } } } }
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+                  problems: { type: array, items: { $ref: "#/components/schemas/FieldProblem" } }
+  /pipelines/preview:
+    post:
+      tags: [Pipelines]
+      summary: Read the first source batch through the transforms (stored id, or unsaved spec). Writes nothing.
+      parameters: [{ name: limit, in: query, schema: { type: integer, maximum: 100, default: 20 } }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PipelineWrite" } } } }
+      responses:
+        "200": { description: Sample, content: { application/json: { schema: { $ref: "#/components/schemas/Preview" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+  /pipelines/{id}:
+    parameters: [{ $ref: "#/components/parameters/PipelineId" }]
+    get:
+      tags: [Pipelines]
+      summary: Get a pipeline
+      responses:
+        "200": { description: OK, headers: { ETag: { schema: { type: string } } }, content: { application/json: { schema: { $ref: "#/components/schemas/Pipeline" } } } }
+    put:
+      tags: [Pipelines]
+      summary: Replace a pipeline (a running run drains and resumes under the new definition)
+      parameters: [{ $ref: "#/components/parameters/IfMatch" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PipelineWrite" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Pipeline" } } } }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [Pipelines]
+      summary: Delete a definition (run history and checkpoint are kept)
+      parameters: [{ $ref: "#/components/parameters/IfMatch" }]
+      responses:
+        "204": { description: Deleted }
+  /pipelines/{id}/enable:
+    parameters: [{ $ref: "#/components/parameters/PipelineId" }, { $ref: "#/components/parameters/IfMatch" }]
+    post:
+      tags: [Pipelines]
+      summary: Enable (OPERATOR)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Pipeline" } } } }
+  /pipelines/{id}/disable:
+    parameters: [{ $ref: "#/components/parameters/PipelineId" }, { $ref: "#/components/parameters/IfMatch" }]
+    post:
+      tags: [Pipelines]
+      summary: Disable (OPERATOR); a running run drains
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Pipeline" } } } }
+  /pipelines/{id}/runs:
+    parameters: [{ $ref: "#/components/parameters/PipelineId" }]
+    post:
+      tags: [Pipelines]
+      summary: Run now (OPERATOR). Served by a worker under the same lease/claim protocol.
+      responses:
+        "202": { description: Queued, headers: { Location: { schema: { type: string } } }, content: { application/json: { schema: { $ref: "#/components/schemas/RunRequest" } } } }
+        "409": { description: Pipeline disabled, content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } } }
+  /pipelines/{id}/checkpoint:
+    parameters: [{ $ref: "#/components/parameters/PipelineId" }]
+    get:
+      tags: [Pipelines]
+      summary: Current source position
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pipelineId: { type: string }
+                  runKey: { type: string }
+                  cursor: { type: string }
+                  fencingToken: { type: integer }
+                  updatedAt: { type: string, format: date-time }
+        "404": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [Pipelines]
+      summary: Reset (next run starts from the beginning); refused while the pipeline runs
+      responses:
+        "204": { description: Reset (or nothing to reset) }
+        "409": { $ref: "#/components/responses/Problem" }
+  /run-requests/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [Runs]
+      summary: Status of a run-now request
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RunRequest" } } } }
+  /runs:
+    get:
+      tags: [Runs]
+      summary: List runs, newest first
+      parameters:
+        - { name: pipeline, in: query, schema: { type: string } }
+        - { name: status, in: query, description: Comma-separated, schema: { type: string, example: "failed,interrupted" } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, maximum: 500 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        "200":
+          description: Page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Run" } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+  /runs/{runKey}:
+    parameters: [{ name: runKey, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [Runs]
+      summary: One run
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Run" } } } }
+  /dashboard:
+    get:
+      tags: [System]
+      summary: Health overview (pipelines, 24h runs, failures, instances)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object } } } }
+  /instances:
+    get:
+      tags: [System]
+      summary: Worker heartbeats seen in the last 24h (stale after 60s)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Instance" } } } } }
+  /system/info:
+    get:
+      tags: [System]
+      summary: Versions, store, definitions revision, auth, encryption status
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object } } } }
+  /audit:
+    get:
+      tags: [System]
+      summary: Audit log (ADMIN), newest first
+      parameters:
+        - { name: actor, in: query, schema: { type: string } }
+        - { name: targetType, in: query, schema: { type: string, enum: [connection, pipeline, user, definitions] } }
+        - { name: targetId, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer } }
+        - { name: offset, in: query, schema: { type: integer } }
+      responses:
+        "200": { description: Page, content: { application/json: { schema: { type: object } } } }
+  /export:
+    get:
+      tags: [System]
+      summary: All database definitions as YAML (secrets omitted)
+      responses:
+        "200": { description: YAML, content: { application/yaml: { schema: { type: string } } } }
+  /import:
+    post:
+      tags: [System]
+      summary: Upsert definitions from YAML; all-or-nothing validation
+      parameters: [{ name: dryRun, in: query, schema: { type: boolean } }]
+      requestBody: { required: true, content: { application/yaml: { schema: { type: string } } } }
+      responses:
+        "200": { description: Result, content: { application/json: { schema: { type: object } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    UserId: { name: id, in: path, required: true, schema: { type: string } }
+    ConnectionName: { name: name, in: path, required: true, schema: { type: string, pattern: "^[a-z0-9][a-z0-9_-]{0,62}$" } }
+    PipelineId: { name: id, in: path, required: true, schema: { type: string, pattern: "^[a-z0-9][a-z0-9_-]{0,62}$" } }
+    IfMatch: { name: If-Match, in: header, required: false, schema: { type: string, example: '"v3"' } }
+  responses:
+    Problem:
+      description: Problem
+      content: { application/problem+json: { schema: { $ref: "#/components/schemas/Problem" } } }
+  schemas:
+    Problem:
+      type: object
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        errors: { type: array, items: { $ref: "#/components/schemas/FieldProblem" } }
+    FieldProblem:
+      type: object
+      properties: { field: { type: string }, message: { type: string } }
+    AuthMethods:
+      type: object
+      properties:
+        localEnabled: { type: boolean }
+        oidcEnabled: { type: boolean }
+        oidcIssuer: { type: string }
+        oidcClientId: { type: string }
+        serverVersion: { type: string }
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties: { username: { type: string }, password: { type: string } }
+    Token:
+      type: object
+      properties:
+        accessToken: { type: string }
+        tokenType: { type: string, const: Bearer }
+        expiresInSeconds: { type: integer }
+        expiresAt: { type: string, format: date-time }
+    Role: { type: string, enum: [SUPER_ADMIN, ADMIN, OPERATOR, READ_ONLY] }
+    Principal:
+      type: object
+      properties:
+        subject: { type: string }
+        username: { type: string }
+        name: { type: string }
+        email: { type: string }
+        roles: { type: array, items: { $ref: "#/components/schemas/Role" } }
+        provider: { type: string, enum: [local, oidc] }
+        mustChangePassword: { type: boolean }
+        localUserId: { type: string }
+        level: { type: string, enum: [none, read, operate, manage, super] }
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        username: { type: string }
+        displayName: { type: string }
+        email: { type: string }
+        roles: { type: array, items: { $ref: "#/components/schemas/Role" } }
+        enabled: { type: boolean }
+        mustChangePassword: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        createdBy: { type: string }
+        updatedAt: { type: string, format: date-time }
+    UserCreate:
+      type: object
+      required: [username, password, roles]
+      properties:
+        username: { type: string }
+        password: { type: string, minLength: 12 }
+        displayName: { type: string }
+        email: { type: string }
+        roles: { type: array, items: { $ref: "#/components/schemas/Role" } }
+        enabled: { type: boolean, default: true }
+    UserUpdate:
+      type: object
+      properties:
+        displayName: { type: string }
+        email: { type: string }
+        roles: { type: array, items: { $ref: "#/components/schemas/Role" } }
+        enabled: { type: boolean }
+    ConnectionConfig:
+      type: object
+      description: Same field names as the YAML config. `type` is postgres, sqlite or http.
+      properties:
+        type: { type: string, enum: [postgres, sqlite, http] }
+        dsn: { type: string, writeOnly: true }
+        max_open_conns: { type: integer }
+        max_idle_conns: { type: integer }
+        conn_max_lifetime: { type: string, example: 30m }
+        conn_max_idle_time: { type: string, example: 5m }
+        base_url: { type: string, format: uri }
+        headers: { type: object, additionalProperties: { type: string } }
+        query: { type: object, additionalProperties: { type: string } }
+        auth:
+          type: object
+          properties:
+            type: { type: string, enum: [bearer, basic, header] }
+            token: { type: string, writeOnly: true }
+            username: { type: string }
+            password: { type: string, writeOnly: true }
+            header: { type: string }
+            value: { type: string, writeOnly: true }
+        timeout: { type: string, example: 30s }
+        rate_limit: { type: object, properties: { qps: { type: number }, burst: { type: integer } } }
+        max_conns_per_host: { type: integer }
+        tls: { type: object, properties: { ca_pem: { type: string } } }
+    Connection:
+      type: object
+      properties:
+        name: { type: string }
+        type: { type: string }
+        description: { type: string }
+        config: { $ref: "#/components/schemas/ConnectionConfig" }
+        secrets: { type: object, additionalProperties: { type: boolean }, example: { auth.token: true } }
+        version: { type: integer }
+        usedBy: { type: array, items: { type: string } }
+        managed: { type: string, enum: [database, file] }
+        createdAt: { type: string, format: date-time }
+        createdBy: { type: string }
+        updatedAt: { type: string, format: date-time }
+        updatedBy: { type: string }
+    ConnectionWrite:
+      type: object
+      required: [config]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        config: { $ref: "#/components/schemas/ConnectionConfig" }
+        clearSecrets: { type: array, items: { type: string, enum: [dsn, auth.token, auth.password, auth.value] } }
+    TestResult:
+      type: object
+      properties: { ok: { type: boolean }, latencyMs: { type: integer }, detail: { type: string } }
+    PipelineSpec:
+      type: object
+      description: |
+        Same shape as a pipeline in the YAML config (schedule, misfire_grace,
+        max_attempts, run_timeout, run_retry_delay, batch, retry, source,
+        transforms, destination) without id/enabled/description.
+    Pipeline:
+      type: object
+      properties:
+        id: { type: string }
+        description: { type: string }
+        enabled: { type: boolean }
+        version: { type: integer }
+        spec: { $ref: "#/components/schemas/PipelineSpec" }
+        schedule: { type: string, example: every 5m0s }
+        nextRunAt: { type: string, format: date-time }
+        lastRun: { $ref: "#/components/schemas/Run" }
+        lease:
+          type: object
+          description: Present while a worker is running the pipeline
+          properties: { holder: { type: string }, fencingToken: { type: integer }, expiresAt: { type: string, format: date-time } }
+        stats24h: { type: object }
+        createdAt: { type: string, format: date-time }
+        createdBy: { type: string }
+        updatedAt: { type: string, format: date-time }
+        updatedBy: { type: string }
+    PipelineWrite:
+      type: object
+      properties:
+        id: { type: string }
+        description: { type: string }
+        enabled: { type: boolean, default: true }
+        spec: { $ref: "#/components/schemas/PipelineSpec" }
+    Preview:
+      type: object
+      properties:
+        extracted: { type: integer }
+        output: { type: integer }
+        records: { type: array, items: { type: object } }
+        truncated: { type: boolean }
+        durationMs: { type: integer }
+    Run:
+      type: object
+      properties:
+        runKey: { type: string, example: "orders@2026-12-16T10:00:00Z" }
+        pipelineId: { type: string }
+        scheduledAt: { type: string, format: date-time }
+        status: { type: string, enum: [running, succeeded, failed, interrupted] }
+        owner: { type: string }
+        attempt: { type: integer }
+        fencingToken: { type: integer }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: string, format: date-time }
+        durationMs: { type: integer }
+        recordsIn: { type: integer }
+        recordsOut: { type: integer }
+        error: { type: string }
+    RunRequest:
+      type: object
+      properties:
+        id: { type: string }
+        pipelineId: { type: string }
+        requestedBy: { type: string }
+        requestedAt: { type: string, format: date-time }
+        status: { type: string, enum: [pending, claimed, done, expired] }
+        claimedBy: { type: string }
+        runKey: { type: string }
+        message: { type: string }
+    Instance:
+      type: object
+      properties:
+        instanceId: { type: string }
+        version: { type: string }
+        startedAt: { type: string, format: date-time }
+        lastSeen: { type: string, format: date-time }
+        activeRuns: { type: integer }
+        revision: { type: integer }
+        stale: { type: boolean }
+        info: { type: object }

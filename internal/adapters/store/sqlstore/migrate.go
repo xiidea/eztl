@@ -121,7 +121,7 @@ var migrations = []migration{
   roles                TEXT         NOT NULL,
   enabled              BOOLEAN      NOT NULL,
   must_change_password BOOLEAN      NOT NULL,
-  tokens_valid_after   BIGINT       NOT NULL,
+  token_version        BIGINT       NOT NULL,
   created_at           BIGINT       NOT NULL,
   created_by           VARCHAR(255) NOT NULL,
   updated_at           BIGINT       NOT NULL

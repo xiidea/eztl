@@ -5,6 +5,7 @@
 //	eztl -config config.yaml -validate  # validate config + adapter options and exit
 //	eztl -healthcheck http://127.0.0.1:8080/healthz  # probe helper for images without curl
 //
+//	eztl admin -config admin.yaml                                    # management API (+ console backend)
 //	eztl import -config worker.yaml -f definitions.yaml [-dry-run]  # load definitions into the database
 //	eztl export -config worker.yaml > definitions.yaml               # dump database definitions (no secrets)
 package main
@@ -47,6 +48,8 @@ func run() int {
 			return runImport(os.Args[2:])
 		case "export":
 			return runExport(os.Args[2:])
+		case "admin":
+			return runAdmin(os.Args[2:])
 		}
 	}
 	path := flag.String("config", defaultConfigPath(), "path to config YAML (env ETL_CONFIG)")

@@ -26,6 +26,29 @@ type Config struct {
 	Connections map[string]ConnectionConfig `yaml:"connections"`
 	Pipelines   []PipelineConfig            `yaml:"pipelines"`
 	Definitions DefinitionsConfig           `yaml:"definitions"`
+	Admin       AdminConfig                 `yaml:"admin"`
+	Auth        AuthConfig                  `yaml:"auth"`
+}
+
+// AdminConfig configures `eztl admin` (the management API).
+type AdminConfig struct {
+	HTTPAddr    string   `yaml:"http_addr"`
+	CORSOrigins []string `yaml:"cors_origins"` // browser origins allowed to call the API (the console)
+}
+
+// AuthConfig configures admin API authentication. Either or both methods may
+// be enabled; tokens from both carry the same Keycloak-shaped claims.
+type AuthConfig struct {
+	LocalEnabled      bool          `yaml:"local_enabled"`
+	JWTSecret         string        `yaml:"jwt_secret"` // signs local tokens; >= 32 bytes, identical on every admin replica
+	TokenTTL          time.Duration `yaml:"token_ttl"`
+	BootstrapUsername string        `yaml:"bootstrap_username"`
+	BootstrapPassword string        `yaml:"bootstrap_password"`
+
+	OIDCEnabled  bool   `yaml:"oidc_enabled"`
+	OIDCIssuer   string `yaml:"oidc_issuer"`    // as it appears in tokens' iss
+	OIDCClientID string `yaml:"oidc_client_id"` // console client: required audience and client-role source
+	OIDCJWKSURL  string `yaml:"oidc_jwks_url"`  // optional: fetch keys here instead of via discovery
 }
 
 // Definition sources.
@@ -223,6 +246,40 @@ func applyEnvOverrides(c *Config, lookup func(string) (string, bool)) error {
 	num("ETL_MAX_CONCURRENT_RUNS", &c.Engine.MaxConcurrentRuns)
 	dur("ETL_SHUTDOWN_TIMEOUT", &c.Engine.ShutdownTimeout)
 	dur("ETL_LEASE_TTL", &c.Store.LeaseTTL)
+	str("ETL_ADMIN_HTTP_ADDR", &c.Admin.HTTPAddr)
+	if v, ok := lookup("ETL_ADMIN_CORS_ORIGINS"); ok && v != "" {
+		c.Admin.CORSOrigins = strings.Split(v, ",")
+	}
+	boolean := func(key string, dst *bool) {
+		if v, ok := lookup(key); ok && v != "" {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", key, err))
+				return
+			}
+			*dst = b
+		}
+	}
+	secret := func(key string, dst *string) {
+		str(key, dst)
+		if path, ok := lookup(key + "_FILE"); ok && path != "" {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s_FILE: %w", key, err))
+				return
+			}
+			*dst = strings.TrimSpace(string(b))
+		}
+	}
+	boolean("ETL_AUTH_LOCAL_ENABLED", &c.Auth.LocalEnabled)
+	secret("ETL_AUTH_JWT_SECRET", &c.Auth.JWTSecret)
+	dur("ETL_AUTH_TOKEN_TTL", &c.Auth.TokenTTL)
+	str("ETL_AUTH_BOOTSTRAP_USERNAME", &c.Auth.BootstrapUsername)
+	secret("ETL_AUTH_BOOTSTRAP_PASSWORD", &c.Auth.BootstrapPassword)
+	boolean("ETL_AUTH_OIDC_ENABLED", &c.Auth.OIDCEnabled)
+	str("ETL_AUTH_OIDC_ISSUER", &c.Auth.OIDCIssuer)
+	str("ETL_AUTH_OIDC_CLIENT_ID", &c.Auth.OIDCClientID)
+	str("ETL_AUTH_OIDC_JWKS_URL", &c.Auth.OIDCJWKSURL)
 	for name, conn := range c.Connections {
 		if !conn.IsSQL() {
 			continue
@@ -264,6 +321,8 @@ func (c *Config) ApplyDefaults() {
 	for i := range c.Pipelines {
 		c.Pipelines[i].ApplyDefaults()
 	}
+	setStr(&c.Admin.HTTPAddr, ":8090")
+	setDur(&c.Auth.TokenTTL, 8*time.Hour)
 	setStr(&c.Definitions.Source, DefinitionsFile)
 	setDur(&c.Definitions.PollInterval, 5*time.Second)
 }
@@ -371,6 +430,32 @@ func setInt(p *int, v int) {
 type Definitions struct {
 	Connections map[string]ConnectionConfig `yaml:"connections,omitempty"`
 	Pipelines   []PipelineConfig            `yaml:"pipelines,omitempty"`
+}
+
+// ValidateAdmin checks the sections only `eztl admin` needs. It fails fast
+// rather than starting a server nobody can sign in to.
+func (c *Config) ValidateAdmin() error {
+	var errs []error
+	a := c.Auth
+	if !a.LocalEnabled && !a.OIDCEnabled {
+		errs = append(errs, errors.New("auth: enable local_enabled and/or oidc_enabled; nobody could sign in otherwise"))
+	}
+	if a.LocalEnabled && len(a.JWTSecret) < 32 {
+		errs = append(errs, errors.New("auth.jwt_secret must be at least 32 bytes when local auth is enabled (openssl rand -base64 48)"))
+	}
+	if a.TokenTTL < time.Minute || a.TokenTTL > 7*24*time.Hour {
+		errs = append(errs, errors.New("auth.token_ttl must be between 1m and 168h"))
+	}
+	if a.OIDCEnabled && (a.OIDCIssuer == "" || a.OIDCClientID == "") {
+		errs = append(errs, errors.New("auth.oidc_issuer and auth.oidc_client_id are required when OIDC is enabled"))
+	}
+	if (a.BootstrapUsername == "") != (a.BootstrapPassword == "") {
+		errs = append(errs, errors.New("auth.bootstrap_username and bootstrap_password must be set together"))
+	}
+	if c.Admin.HTTPAddr == "" {
+		errs = append(errs, errors.New("admin.http_addr is required"))
+	}
+	return errors.Join(errs...)
 }
 
 // ParseDefinitions reads only `connections:` and `pipelines:` from a YAML
