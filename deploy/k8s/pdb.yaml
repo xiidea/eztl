@@ -1,0 +1,10 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: eztl
+  namespace: eztl
+spec:
+  minAvailable: 1                  # voluntary evictions (node drains) keep >= 1 scheduler alive
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels: { app.kubernetes.io/name: eztl }

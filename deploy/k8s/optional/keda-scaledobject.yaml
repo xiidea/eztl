@@ -1,0 +1,55 @@
+# Alternative to hpa.yaml (KEDA creates and owns its own HPA; never apply both).
+# Scales on demand visible in the shared state store: runs currently executing
+# plus runs waiting for a retry, relative to per-pod concurrency
+# (engine.max_concurrent_runs = 4).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: eztl-keda-pg
+  namespace: eztl
+type: Opaque
+stringData:
+  connection: "postgresql://etl_keda:CHANGE_ME@postgres.db.svc:5432/etl?sslmode=require"
+---
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: eztl-keda-pg
+  namespace: eztl
+spec:
+  secretTargetRef:
+    - parameter: connection
+      name: eztl-keda-pg
+      key: connection
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: eztl
+  namespace: eztl
+spec:
+  scaleTargetRef:
+    name: eztl
+  minReplicaCount: 2
+  maxReplicaCount: 10
+  pollingInterval: 30
+  cooldownPeriod: 600
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 600
+          policies:
+            - { type: Pods, value: 1, periodSeconds: 120 }
+  triggers:
+    - type: postgresql
+      authenticationRef: { name: eztl-keda-pg }
+      metadata:
+        targetQueryValue: "4"
+        query: >-
+          SELECT COUNT(*) FROM etl_runs
+          WHERE status = 'running'
+             OR (status IN ('failed','interrupted') AND finished_at > (EXTRACT(EPOCH FROM now()) * 1000)::bigint - 600000)
+    - type: cpu
+      metricType: Utilization
+      metadata: { value: "70" }

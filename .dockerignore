@@ -1,0 +1,6 @@
+.git
+data
+bin
+*.db
+*.db-*
+deploy/k8s

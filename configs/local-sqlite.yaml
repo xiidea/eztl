@@ -1,0 +1,54 @@
+# Zero-infrastructure local run (SQLite files). Seed with `make seed-sqlite`.
+# Several processes may share these files to simulate replicas.
+engine:
+  http_addr: "${ETL_HTTP_ADDR:-127.0.0.1:8080}"
+  log_level: info
+  tick_interval: 2s
+  max_concurrent_runs: 2
+  shutdown_timeout: 20s
+
+store:
+  connection: state
+  lease_ttl: 15s
+
+connections:
+  state:
+    driver: sqlite
+    dsn: "file:${ETL_DATA_DIR:-./data}/state.db?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_txlock=immediate"
+    max_open_conns: 4
+  source:
+    driver: sqlite
+    dsn: "file:${ETL_DATA_DIR:-./data}/source.db?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)"
+    max_open_conns: 2
+  warehouse:
+    driver: sqlite
+    dsn: "file:${ETL_DATA_DIR:-./data}/warehouse.db?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_txlock=immediate"
+    max_open_conns: 2
+
+pipelines:
+  - id: orders-local
+    schedule: { interval: 10s }
+    batch: { size: 200 }
+    source:
+      type: rdbms
+      connection: source
+      table: orders
+      key_columns: [id]
+    transforms:
+      - type: cast
+        fields:
+          amount: { type: float, default: 0 }
+      - type: filter
+        rules:
+          - { field: status, op: ne, value: draft }
+      - type: mask
+        fields: [email]
+        strategy: partial
+        keep_last: 6
+    destination:
+      type: rdbms
+      connection: warehouse
+      table: orders
+      columns: { id: id, email: email, status: status, amount: amount }
+      conflict_keys: [id]
+      run_key_column: etl_run_key

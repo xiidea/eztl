@@ -1,0 +1,62 @@
+# Config for docker-compose: one PostgreSQL holds source, warehouse and state
+# schemas; scale the `etl` service to simulate multiple replicas.
+engine:
+  log_level: info
+  tick_interval: 3s
+  max_concurrent_runs: 2
+  shutdown_timeout: 20s
+
+store:
+  connection: state
+  lease_ttl: 15s
+
+connections:
+  state:
+    driver: postgres
+    dsn: "${ETL_STATE_DSN:-postgres://etl:etl@postgres:5432/etl?sslmode=disable}"
+    max_open_conns: 4
+  source:
+    driver: postgres
+    dsn: "${ETL_SOURCE_DSN:-postgres://etl:etl@postgres:5432/etl?sslmode=disable}"
+    max_open_conns: 3
+  warehouse:
+    driver: postgres
+    dsn: "${ETL_WAREHOUSE_DSN:-postgres://etl:etl@postgres:5432/etl?sslmode=disable}"
+    max_open_conns: 4
+
+pipelines:
+  - id: orders-sync
+    schedule: { interval: 15s }
+    batch: { size: 500, buffer: 4, transform_workers: 2, load_workers: 1 }
+    source:
+      type: rdbms
+      connection: source
+      table: app.orders
+      key_columns: [updated_at, id]
+      rate_limit: { qps: 20 }
+    transforms:
+      - type: rename
+        mapping: { amount_cents: amount }
+      - type: cast
+        fields:
+          amount: { type: float, default: 0 }
+      - type: filter
+        rules:
+          - { field: status, op: in, values: [paid, shipped, refunded] }
+      - type: mask
+        fields: [email]
+        strategy: hash
+        salt: "${ETL_PII_SALT:-demo-salt}"
+    destination:
+      type: rdbms
+      connection: warehouse
+      table: analytics.orders
+      columns:
+        order_id: id
+        email_hash: email
+        status: status
+        amount_cents: amount
+        source_updated_at: updated_at
+      conflict_keys: [order_id]
+      version_column: source_updated_at
+      run_key_column: etl_run_key

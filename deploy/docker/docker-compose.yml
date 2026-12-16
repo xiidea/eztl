@@ -1,0 +1,40 @@
+# Multi-instance demo: `docker compose -f deploy/docker/docker-compose.yml up --build --scale eztl=3`
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: etl
+      POSTGRES_PASSWORD: etl
+      POSTGRES_DB: etl
+    ports: ["${ETL_DEMO_PG_PORT:-5433}:5432"]
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U etl -d etl"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  eztl:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: eztl:local
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      ETL_CONFIG: /etc/eztl/config.yaml
+      ETL_PII_SALT: change-me
+      # instance_id defaults to the container hostname => unique per replica
+    volumes:
+      - ./config.yaml:/etc/eztl/config.yaml:ro
+    stop_grace_period: 30s   # > engine.shutdown_timeout (20s)
+    deploy:
+      replicas: 3
+      resources:
+        limits: { cpus: "0.5", memory: 256M }
+    healthcheck:
+      test: ["CMD", "/eztl", "-healthcheck", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3

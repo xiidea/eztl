@@ -1,0 +1,79 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: eztl-config
+  namespace: eztl
+data:
+  config.yaml: |
+    engine:
+      # instance_id comes from POD_NAME (Downward API)
+      http_addr: ":8080"
+      log_level: info
+      tick_interval: 5s
+      tick_jitter: 1s
+      max_concurrent_runs: 4
+      shutdown_timeout: 45s      # < terminationGracePeriodSeconds (60s)
+      startup_timeout: 90s
+
+    store:
+      connection: state
+      lease_ttl: 30s
+
+    connections:
+      state:
+        driver: postgres
+        dsn: "${ETL_STATE_DSN}"
+        max_open_conns: 4
+        max_idle_conns: 2
+      app_db:
+        driver: postgres
+        dsn: "${ETL_SOURCE_DSN}"
+        max_open_conns: 4
+        max_idle_conns: 1
+        conn_max_lifetime: 15m
+      warehouse:
+        driver: postgres
+        dsn: "${ETL_WAREHOUSE_DSN}"
+        max_open_conns: 8
+        max_idle_conns: 4
+
+    pipelines:
+      - id: orders-incremental
+        schedule: { cron: "*/5 * * * *", timezone: UTC }
+        misfire_grace: 10m
+        max_attempts: 3
+        run_timeout: 30m
+        batch: { size: 1000, buffer: 4, transform_workers: 2, load_workers: 1 }
+        retry: { max_attempts: 6, initial_backoff: 200ms, max_backoff: 20s }
+        source:
+          type: rdbms
+          connection: app_db
+          table: public.orders
+          columns: [id, customer_email, status, amount, updated_at]
+          key_columns: [updated_at, id]
+          rate_limit: { qps: 5, burst: 2 }
+        transforms:
+          - type: rename
+            mapping: { customer_email: email }
+          - type: cast
+            fields: { amount: { type: float, default: 0 } }
+          - type: filter
+            rules: [ { field: status, op: ne, value: draft } ]
+          - type: mask
+            fields: [email]
+            strategy: hash
+            salt: "${ETL_PII_SALT}"
+        destination:
+          type: rdbms
+          connection: warehouse
+          table: analytics.orders
+          columns:
+            order_id: id
+            email_hash: email
+            status: status
+            amount: amount
+            source_updated_at: updated_at
+          conflict_keys: [order_id]
+          version_column: source_updated_at
+          run_key_column: etl_run_key
+          rate_limit: { qps: 20 }

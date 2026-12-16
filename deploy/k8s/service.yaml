@@ -1,0 +1,11 @@
+# Metrics/probe endpoint only; the engine serves no business traffic.
+apiVersion: v1
+kind: Service
+metadata:
+  name: eztl
+  namespace: eztl
+  labels: { app.kubernetes.io/name: eztl }
+spec:
+  selector: { app.kubernetes.io/name: eztl }
+  ports:
+    - { name: http, port: 8080, targetPort: http }

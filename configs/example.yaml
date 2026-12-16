@@ -1,0 +1,135 @@
+# Production-style example. Every ${VAR} must be set (or have a :-default);
+# secrets come from env (K8s Secret), never from this file.
+engine:
+  # instance_id defaults to $POD_NAME (Downward API) or the hostname.
+  http_addr: ":8080"
+  log_level: info
+  tick_interval: 5s          # how often each replica evaluates due slots
+  tick_jitter: 1s            # de-synchronises replicas
+  max_concurrent_runs: 4     # per-replica cap; total cluster concurrency = replicas x this
+  shutdown_timeout: 45s      # keep below terminationGracePeriodSeconds (60s)
+  startup_timeout: 90s
+
+store:
+  connection: state          # leases, run records and checkpoints live here
+  table_prefix: etl_
+  lease_ttl: 30s             # renewed every ttl/3; a crashed pod's run is re-claimable after ttl
+  auto_migrate: true
+
+connections:
+  state:
+    driver: postgres
+    dsn: "${ETL_STATE_DSN}"
+    max_open_conns: 5
+    max_idle_conns: 2
+    conn_max_lifetime: 30m
+  app_db:                    # upstream OLTP database: keep the pool small
+    driver: postgres
+    dsn: "${ETL_SOURCE_DSN}"
+    max_open_conns: 4
+    max_idle_conns: 1
+    conn_max_lifetime: 15m
+    conn_max_idle_time: 2m
+  warehouse:
+    driver: postgres
+    dsn: "${ETL_WAREHOUSE_DSN}"
+    max_open_conns: 8
+    max_idle_conns: 4
+
+pipelines:
+  - id: orders-incremental
+    schedule:
+      cron: "*/5 * * * *"
+      timezone: UTC
+    misfire_grace: 10m       # a slot missed by more than this is skipped (coalesced)
+    max_attempts: 3          # run-level attempts per slot
+    run_timeout: 30m
+    run_retry_delay: 30s     # doubles per failed attempt, capped at 10m
+    batch:
+      size: 1000
+      buffer: 4              # batches in flight between stages (backpressure)
+      transform_workers: 2
+      load_workers: 1        # >1 only with version_column or unique keys per run
+    retry:                   # per-operation retries (fetch / write / checkpoint)
+      max_attempts: 6
+      initial_backoff: 200ms
+      max_backoff: 20s
+      multiplier: 2
+      max_retry_after: 2m
+    source:
+      type: rdbms
+      connection: app_db
+      table: public.orders
+      columns: [id, customer_email, status, amount, currency, updated_at]
+      mode: keyset
+      key_columns: [updated_at, id]   # incremental: resumes after the last (updated_at, id)
+      where: "status <> 'draft'"
+      query_timeout: 30s
+      rate_limit: { qps: 5, burst: 2 } # max queries/sec against the OLTP primary
+    transforms:
+      - type: rename
+        mapping: { customer_email: email, amount: amount_raw }
+      - type: cast
+        on_error: fail
+        fields:
+          amount_raw: { type: float, default: 0 }
+          currency: { type: string, default: "USD" }
+      - type: filter
+        mode: all
+        rules:
+          - { field: amount_raw, op: gte, value: 0 }
+          - { field: status, op: in, values: [paid, refunded, shipped] }
+      - type: mask
+        fields: [email]
+        strategy: hash
+        salt: "${ETL_PII_SALT}"
+    destination:
+      type: rdbms
+      connection: warehouse
+      table: analytics.orders
+      mode: upsert
+      columns:              # destination column: record field
+        order_id: id
+        email_hash: email
+        status: status
+        amount: amount_raw
+        currency: currency
+        source_updated_at: updated_at
+      conflict_keys: [order_id]
+      version_column: source_updated_at
+      run_key_column: etl_run_key
+      chunk_size: 500
+      statement_timeout: 60s
+      rate_limit: { qps: 20 }
+
+  - id: exchange-rates
+    schedule:
+      interval: 1h
+    source:
+      type: rest
+      url: "https://api.example.com/v1/rates"
+      headers: { X-Client: eztl }
+      auth: { type: bearer, token: "${RATES_API_TOKEN}" }
+      records_path: data.items
+      pagination:
+        type: cursor
+        cursor_param: after
+        cursor_path: meta.next_cursor
+        size_param: limit
+        page_size: 200
+      rate_limit: { qps: 2, burst: 1 }  # the API's quota; 429 Retry-After is also honoured
+      timeout: 20s
+      max_pages: 500
+    transforms:
+      - type: select
+        fields: [base, quote, rate, as_of]
+      - type: cast
+        fields:
+          rate: { type: float }
+          as_of: { type: time }
+    destination:
+      type: rdbms
+      connection: warehouse
+      table: analytics.fx_rates
+      columns: { base: base, quote: quote, rate: rate, as_of: as_of }
+      conflict_keys: [base, quote, as_of]
