@@ -240,7 +240,7 @@ func (s *Scheduler) ActiveRuns() int {
 
 // Run ticks until ctx is cancelled, then drains in-flight runs.
 func (s *Scheduler) Run(ctx context.Context) error {
-	s.log.Info("scheduler started", "instance", s.cfg.InstanceID, "pipelines", len(s.Pipelines()),
+	s.log.Info("scheduler started", "pipelines", len(s.Pipelines()),
 		"tick", s.cfg.TickInterval, "lease_ttl", s.cfg.LeaseTTL, "max_concurrent_runs", s.cfg.MaxConcurrentRuns)
 	t := time.NewTicker(s.cfg.TickInterval)
 	defer t.Stop()

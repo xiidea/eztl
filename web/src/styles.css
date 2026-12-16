@@ -1,0 +1,188 @@
+/*
+ * Easy ETL console — Tailwind v4 theme.
+ *
+ * The palette follows the Easy NGINX Admin console: cool, faintly green-biased
+ * neutrals with a muted pine accent. Ochre and brick are reserved for state;
+ * a warning colour that also appears as decoration stops meaning anything.
+ */
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-paper: #f6f8f7;
+  --color-surface: #ffffff;
+  --color-surface-2: #eef1ef;
+  --color-surface-3: #e4e9e5;
+  --color-ink: #141a1e;
+  --color-ink-2: #47535a;
+  --color-ink-3: #6f7c83;
+  --color-rule: #dde2de;
+  --color-rule-2: #c6cec8;
+
+  --color-accent: #1f6f4a;
+  --color-accent-hover: #17563a;
+  --color-accent-wash: #e4f0e9;
+
+  --color-ok: #1f6f4a;
+  --color-ok-wash: #e4f0e9;
+  --color-warn: #9a6212;
+  --color-warn-wash: #f8eeda;
+  --color-danger: #a4302d;
+  --color-danger-wash: #f8e5e4;
+  --color-info: #2c5c8f;
+  --color-info-wash: #e5edf6;
+  --color-muted-wash: #e9ece9;
+
+  --radius-ui: 6px;
+}
+
+/* Dark theme: same roles, re-mapped values. */
+.dark {
+  --color-paper: #0f1416;
+  --color-surface: #161d20;
+  --color-surface-2: #1c2427;
+  --color-surface-3: #243034;
+  --color-ink: #e6ecea;
+  --color-ink-2: #b2bec0;
+  --color-ink-3: #85949a;
+  --color-rule: #283236;
+  --color-rule-2: #36444a;
+  --color-accent: #4fae80;
+  --color-accent-hover: #6cc497;
+  --color-accent-wash: #173326;
+  --color-ok: #4fae80;
+  --color-ok-wash: #173326;
+  --color-warn: #d9a44d;
+  --color-warn-wash: #3a2c12;
+  --color-danger: #e0726d;
+  --color-danger-wash: #3d1a19;
+  --color-info: #79a8dc;
+  --color-info-wash: #172a40;
+  --color-muted-wash: #222b2e;
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body {
+    @apply h-full bg-paper font-sans text-[14px] text-ink antialiased;
+  }
+  h1 {
+    @apply text-xl font-semibold tracking-tight;
+  }
+  h2 {
+    @apply text-base font-semibold;
+  }
+  a {
+    @apply text-accent hover:text-accent-hover;
+  }
+  code,
+  pre {
+    @apply font-mono text-[12.5px];
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-accent;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-[var(--radius-ui)] border border-rule bg-surface shadow-[0_1px_2px_rgb(20_26_30/6%),0_4px_12px_rgb(20_26_30/4%)];
+  }
+  .card-body {
+    @apply p-5;
+  }
+  .card-head {
+    @apply flex items-center justify-between gap-3 border-b border-rule px-5 py-3;
+  }
+
+  .btn {
+    @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-ui)] border border-rule-2
+      bg-surface px-3 py-1.5 font-medium text-ink transition-colors hover:bg-surface-2
+      disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply border-accent bg-accent text-white hover:border-accent-hover hover:bg-accent-hover dark:text-paper;
+  }
+  .btn-danger {
+    @apply border-danger bg-surface text-danger hover:bg-danger-wash;
+  }
+  .btn-sm {
+    @apply px-2 py-1 text-[12.5px];
+  }
+  .btn-ghost {
+    @apply border-transparent bg-transparent hover:bg-surface-2;
+  }
+
+  .label {
+    @apply mb-1 block text-[12.5px] font-medium text-ink-2;
+  }
+  .input {
+    @apply w-full rounded-[var(--radius-ui)] border border-rule-2 bg-surface px-2.5 py-1.5 text-ink
+      placeholder:text-ink-3 focus:border-accent focus:outline-none disabled:bg-surface-2;
+  }
+  .hint {
+    @apply mt-1 text-[12px] text-ink-3;
+  }
+  .field-error {
+    @apply mt-1 text-[12.5px] text-danger;
+  }
+
+  .table {
+    @apply w-full border-collapse text-left;
+  }
+  .table th {
+    @apply border-b border-rule bg-surface-2 px-3 py-2 text-[12px] font-semibold tracking-wide text-ink-2 uppercase;
+  }
+  .table td {
+    @apply border-b border-rule px-3 py-2 align-middle;
+  }
+  .table tr:last-child td {
+    @apply border-b-0;
+  }
+  .table tbody tr {
+    @apply hover:bg-surface-2/60;
+  }
+
+  .pill {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-medium whitespace-nowrap;
+  }
+  .pill-ok {
+    @apply bg-ok-wash text-ok;
+  }
+  .pill-warn {
+    @apply bg-warn-wash text-warn;
+  }
+  .pill-danger {
+    @apply bg-danger-wash text-danger;
+  }
+  .pill-info {
+    @apply bg-info-wash text-info;
+  }
+  .pill-muted {
+    @apply bg-muted-wash text-ink-2;
+  }
+
+  .muted {
+    @apply text-ink-3;
+  }
+  .kv {
+    @apply grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5;
+  }
+  .kv dt {
+    @apply text-ink-3;
+  }
+  .mark {
+    @apply inline-block size-6 rounded-[5px] bg-accent [clip-path:polygon(0_0,100%_0,100%_35%,35%_35%,35%_65%,100%_65%,100%_100%,0_100%)];
+  }
+  .tab {
+    @apply cursor-pointer border-b-2 border-transparent px-3 py-2 font-medium text-ink-2 hover:text-ink;
+  }
+  .tab-active {
+    @apply border-accent text-ink;
+  }
+}

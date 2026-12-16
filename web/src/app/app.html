@@ -1,0 +1,63 @@
+@if (auth.authenticated() && !auth.mustChangePassword()) {
+  <div class="flex min-h-full">
+    <nav class="sticky top-0 flex h-screen w-60 shrink-0 flex-col border-r border-rule bg-surface">
+      <div class="flex items-center gap-2.5 px-5 py-5">
+        <span class="mark" aria-hidden="true"></span>
+        <span class="text-[15px] leading-tight font-semibold">Easy ETL</span>
+      </div>
+      <ul class="flex-1 space-y-0.5 px-3">
+        @for (item of navigation(); track item.path) {
+          <li>
+            <a
+              [routerLink]="item.path"
+              routerLinkActive="!bg-accent-wash !text-accent"
+              class="flex items-center gap-2.5 rounded-[var(--radius-ui)] px-3 py-2 font-medium text-ink-2 hover:bg-surface-2 hover:text-ink"
+            >
+              <svg
+                class="size-4 shrink-0"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path [attr.d]="item.icon" />
+              </svg>
+              {{ item.label }}
+            </a>
+          </li>
+        }
+      </ul>
+      <div class="space-y-3 border-t border-rule px-4 py-4">
+        <div class="flex items-center gap-2.5">
+          <span
+            class="grid size-8 place-items-center rounded-full bg-accent-wash text-[12px] font-semibold text-accent"
+            aria-hidden="true"
+            >{{ auth.initials() }}</span
+          >
+          <span class="min-w-0">
+            <span class="block truncate font-medium">{{ auth.username() }}</span>
+            <span class="block truncate text-[12px] text-ink-3 capitalize">{{ roleLabel() }}</span>
+          </span>
+        </div>
+        <div class="flex gap-2">
+          <button class="btn btn-sm flex-1" type="button" (click)="cycleTheme()">
+            Theme: {{ theme() }}
+          </button>
+          <button class="btn btn-sm flex-1" type="button" (click)="auth.logout()">Sign out</button>
+        </div>
+        <span class="block text-[11px] text-ink-3">{{ versions() }}</span>
+      </div>
+    </nav>
+    <main class="min-w-0 flex-1 px-8 py-7">
+      <router-outlet />
+    </main>
+  </div>
+} @else if (auth.authenticated()) {
+  <div class="grid min-h-full place-items-center p-6"><app-password-change /></div>
+} @else {
+  <div class="grid min-h-full place-items-center p-6"><app-sign-in /></div>
+}
+<app-toasts />
