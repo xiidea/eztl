@@ -32,7 +32,9 @@ pipelines:
       type: rdbms
       connection: source
       table: app.orders
-      key_columns: [updated_at, id]
+      key_columns: [updated_at, id]     # incremental; maintained by a trigger (init.sql)
+      # Late-commit safety lag; short for the demo, use > your longest write transaction in production.
+      where: "updated_at < now() - interval '10 seconds'"
       rate_limit: { qps: 20 }
     transforms:
       - type: rename
@@ -40,9 +42,8 @@ pipelines:
       - type: cast
         fields:
           amount: { type: float, default: 0 }
-      - type: filter
-        rules:
-          - { field: status, op: in, values: [paid, shipped, refunded] }
+      # No status/deleted_at filter: every change must reach the warehouse.
+      # Live rows are selected by the analytics.orders_current view.
       - type: mask
         fields: [email]
         strategy: hash
@@ -57,6 +58,7 @@ pipelines:
         status: status
         amount_cents: amount
         source_updated_at: updated_at
+        deleted_at: deleted_at
       conflict_keys: [order_id]
       version_column: source_updated_at
       run_key_column: etl_run_key

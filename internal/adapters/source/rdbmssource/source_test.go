@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/xiidea/eztl/internal/adapters/source/rdbmssource"
@@ -121,6 +122,29 @@ func TestPermanentErrorOnMissingTable(t *testing.T) {
 	_, err := st.Next(context.Background())
 	if ok, _ := domain.Classify(err); err == nil || ok {
 		t.Fatalf("want permanent error, got %v", err)
+	}
+}
+
+// A NULL keyset key must fail loudly instead of becoming a cursor that
+// matches nothing (which would stall the pipeline forever).
+func TestNullKeyFailsLoudly(t *testing.T) {
+	bc := setup(t, 3)
+	db, _ := bc.Connections.SQL("src")
+	testutil.Exec(t, db.DB, `CREATE TABLE events (id INTEGER PRIMARY KEY, updated_at TEXT)`,
+		`INSERT INTO events VALUES (1, '2026-01-01'), (2, NULL)`)
+	src, err := rdbmssource.New(bc, map[string]any{"connection": "src", "table": "events", "key_columns": []any{"updated_at", "id"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := src.Open(context.Background(), "")
+	_, err = st.Next(context.Background())
+	if ok, _ := domain.Classify(err); err == nil || ok || !strings.Contains(err.Error(), "NOT NULL") {
+		t.Fatalf("want permanent NOT NULL error, got %v", err)
+	}
+	// Excluding NULLs via `where` is the documented workaround.
+	src, _ = rdbmssource.New(bc, map[string]any{"connection": "src", "table": "events", "key_columns": []any{"updated_at", "id"}, "where": "updated_at IS NOT NULL"})
+	if recs, _ := drain(t, src, ""); len(recs) != 1 {
+		t.Fatalf("got %d rows", len(recs))
 	}
 }
 

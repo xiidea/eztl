@@ -49,16 +49,15 @@ data:
           type: rdbms
           connection: app_db
           table: public.orders
-          columns: [id, customer_email, status, amount, updated_at]
-          key_columns: [updated_at, id]
+          columns: [id, customer_email, status, amount, updated_at, deleted_at]
+          key_columns: [updated_at, id]           # NOT NULL, maintained by trigger
+          where: "updated_at < now() - interval '2 minutes'"  # late-commit lag
           rate_limit: { qps: 5, burst: 2 }
         transforms:
           - type: rename
             mapping: { customer_email: email }
           - type: cast
             fields: { amount: { type: float, default: 0 } }
-          - type: filter
-            rules: [ { field: status, op: ne, value: draft } ]
           - type: mask
             fields: [email]
             strategy: hash
@@ -73,6 +72,7 @@ data:
             status: status
             amount: amount
             source_updated_at: updated_at
+            deleted_at: deleted_at
           conflict_keys: [order_id]
           version_column: source_updated_at
           run_key_column: etl_run_key

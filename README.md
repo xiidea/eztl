@@ -14,7 +14,14 @@ Easy ETL is a production-grade, declarative ETL engine in Go. It runs as many in
 * **Backpressure.** Pull-based sources and bounded channels between extract → transform → load, ordered parallel transforms, configurable batch, worker and pool sizes, token-bucket limits, `Retry-After` aware retries.
 * **Hexagonal.** Sources, transforms, destinations and the state store are ports. New adapters are one interface plus one `Register` call.
 
-Design rationale, the full protocol and a failure matrix are in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design rationale, anti-double-execution protocol, backpressure, failure matrix |
+| [docs/sources/rdbms.md](docs/sources/rdbms.md) | RDBMS source: keyset/offset, **soft-delete sync pattern**, views, protecting the source |
+| [docs/sources/rest.md](docs/sources/rest.md) | REST source: every option, pagination strategies, auth, retries, recipes, troubleshooting |
+| [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | **What it doesn't do yet**, with workarounds and operational SQL recipes |
 
 ## Install
 
@@ -107,6 +114,12 @@ make compose-up         # Postgres (seeded with 20k orders) + 3 engine replicas
 docker compose -f deploy/docker/docker-compose.yml exec postgres \
   psql -U etl -d etl -c "SELECT run_key, status, owner, attempt, records_in FROM etl_runs ORDER BY 1"
 docker compose -f deploy/docker/docker-compose.yml up -d --scale eztl=5   # scale freely
+
+# Soft deletes and status changes propagate on the next run (10s lag + 15s schedule):
+docker compose -f deploy/docker/docker-compose.yml exec postgres psql -U etl -d etl -c \
+  "UPDATE app.orders SET deleted_at = now() WHERE id <= 100"
+docker compose -f deploy/docker/docker-compose.yml exec postgres psql -U etl -d etl -c \
+  "SELECT count(*) FILTER (WHERE deleted_at IS NOT NULL) AS deleted, (SELECT count(*) FROM analytics.orders_current) AS live FROM analytics.orders"
 make compose-down
 ```
 
@@ -142,7 +155,7 @@ See [`configs/example.yaml`](configs/example.yaml) for every option with comment
 | `misfire_grace`, `max_attempts`, `run_timeout`, `run_retry_delay` | run-level policy |
 | `batch` | `size`, `buffer`, `transform_workers`, `load_workers` |
 | `retry` | per-operation backoff (`max_attempts`, `initial_backoff`, `max_backoff`, `multiplier`, `max_retry_after`) |
-| `source` | `type: rdbms` (`table`, `columns`, `where`, `mode: keyset|offset`, `key_columns`, `query_timeout`, `rate_limit`) or `type: rest` (`url`, `method`, `headers`, `query`, `auth`, `records_path`, `pagination`, `rate_limit`, `timeout`, `max_pages`, `max_response_bytes`) |
+| `source` | `type: rdbms` ([reference](docs/sources/rdbms.md)) or `type: rest` ([reference](docs/sources/rest.md)) |
 | `transforms[]` | `select`, `rename`, `filter`, `cast`, `mask` |
 | `destination` | `type: rdbms` (`table`, `columns` {column: field}, `mode: upsert|insert_ignore|insert`, `conflict_keys`, `update_columns`, `version_column`, `run_key_column`, `chunk_size`, `statement_timeout`, `rate_limit`) |
 

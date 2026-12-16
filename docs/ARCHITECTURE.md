@@ -25,7 +25,7 @@ replica may appear, disappear or be evicted at any time, and yet:
 
 **Flagged choices you may want to revisit.**
 
-1. *Keyset on `updated_at`*: long-running upstream transactions can commit rows with an older `updated_at` after the cursor passed it. If that matters, key on a commit-ordered column (sequence/xmin/CDC LSN) or add a lag predicate in `where` (e.g. `updated_at < now() - interval '30 seconds'`).
+1. *Keyset on `updated_at`*: long-running upstream transactions can commit rows with an older `updated_at` after the cursor passed it. Add a lag predicate in `where` (e.g. `updated_at < now() - interval '2 minutes'`). See the [soft-delete sync pattern](sources/rdbms.md#soft-deletes) and [LIMITATIONS.md](LIMITATIONS.md).
 2. *Missed cron slots are coalesced*, not back-filled. A catch-up/back-fill mode would iterate slots between the last succeeded slot and now.
 3. *Destination fencing* is by idempotency (upsert) + a local lease check before each batch, not by a token stored in the destination. If your destination is the same DB as the state store you can add a token predicate; most warehouses don't need it.
 4. *SQLite as a state store* is for single-host use (tests, laptop, several processes on one machine). Use PostgreSQL for anything multi-host.

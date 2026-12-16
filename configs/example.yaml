@@ -60,10 +60,13 @@ pipelines:
       type: rdbms
       connection: app_db
       table: public.orders
-      columns: [id, customer_email, status, amount, currency, updated_at]
+      # Soft-delete sync (see docs/sources/rdbms.md#soft-deletes): a trigger keeps
+      # updated_at current on every write, including the soft delete itself.
+      columns: [id, customer_email, status, amount, currency, updated_at, deleted_at]
       mode: keyset
-      key_columns: [updated_at, id]   # incremental: resumes after the last (updated_at, id)
-      where: "status <> 'draft'"
+      key_columns: [updated_at, id]   # incremental: resumes after the last (updated_at, id); must be NOT NULL
+      # Lag > longest write transaction, so late-committing rows are never skipped.
+      where: "updated_at < now() - interval '2 minutes'"
       query_timeout: 30s
       rate_limit: { qps: 5, burst: 2 } # max queries/sec against the OLTP primary
     transforms:
@@ -74,11 +77,9 @@ pipelines:
         fields:
           amount_raw: { type: float, default: 0 }
           currency: { type: string, default: "USD" }
-      - type: filter
-        mode: all
-        rules:
-          - { field: amount_raw, op: gte, value: 0 }
-          - { field: status, op: in, values: [paid, refunded, shipped] }
+      # No filter on status/deleted_at here: in an incremental sync, filtering on a
+      # field that can change leaves stale rows in the destination. Load every
+      # row and filter in a view instead (analytics.orders_current).
       - type: mask
         fields: [email]
         strategy: hash
@@ -95,6 +96,7 @@ pipelines:
         amount: amount_raw
         currency: currency
         source_updated_at: updated_at
+        deleted_at: deleted_at   # soft deletes propagate as ordinary updates
       conflict_keys: [order_id]
       version_column: source_updated_at
       run_key_column: etl_run_key
@@ -123,6 +125,10 @@ pipelines:
     transforms:
       - type: select
         fields: [base, quote, rate, as_of]
+      # Safe to filter here: base/quote are part of the record's identity and never change.
+      - type: filter
+        rules:
+          - { field: base, op: in, values: [USD, EUR] }
       - type: cast
         fields:
           rate: { type: float }

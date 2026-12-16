@@ -284,6 +284,13 @@ func (st *stream) Next(ctx context.Context) (domain.Batch, error) {
 		lastKeys = make([]any, len(keyIdx))
 		for i, idx := range keyIdx {
 			lastKeys[i] = rec[cols[idx]]
+			// A NULL key would become the cursor, and `(k) > (NULL)` matches
+			// nothing: the pipeline would silently stall forever. Fail loudly.
+			if lastKeys[i] == nil && s.cfg.Mode == "keyset" {
+				return domain.Batch{}, domain.Permanent(fmt.Errorf(
+					"key column %q is NULL in %s; keyset key_columns must be NOT NULL (backfill or exclude NULLs via where)",
+					s.cfg.KeyColumns[i], s.cfg.Table))
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
