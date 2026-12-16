@@ -4,6 +4,9 @@
 //	eztl -config config.yaml -once      # run each pipeline's current slot once and exit
 //	eztl -config config.yaml -validate  # validate config + adapter options and exit
 //	eztl -healthcheck http://127.0.0.1:8080/healthz  # probe helper for images without curl
+//
+//	eztl import -config worker.yaml -f definitions.yaml [-dry-run]  # load definitions into the database
+//	eztl export -config worker.yaml > definitions.yaml               # dump database definitions (no secrets)
 package main
 
 import (
@@ -30,12 +33,23 @@ func main() {
 	os.Exit(run())
 }
 
-func run() int {
-	defaultPath := os.Getenv("ETL_CONFIG")
-	if defaultPath == "" {
-		defaultPath = "/etc/eztl/config.yaml"
+func defaultConfigPath() string {
+	if p := os.Getenv("ETL_CONFIG"); p != "" {
+		return p
 	}
-	path := flag.String("config", defaultPath, "path to config YAML (env ETL_CONFIG)")
+	return "/etc/eztl/config.yaml"
+}
+
+func run() int {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "import":
+			return runImport(os.Args[2:])
+		case "export":
+			return runExport(os.Args[2:])
+		}
+	}
+	path := flag.String("config", defaultConfigPath(), "path to config YAML (env ETL_CONFIG)")
 	validate := flag.Bool("validate", false, "validate configuration and exit")
 	once := flag.Bool("once", false, "run the current slot of every pipeline once and exit")
 	health := flag.String("healthcheck", "", "GET this URL, exit 0 on 2xx (container healthcheck)")
@@ -51,16 +65,20 @@ func run() int {
 		return 2
 	}
 	log := newLogger(cfg.Engine.LogLevel).With("instance", cfg.Engine.InstanceID)
-	log.Info("starting eztl", "version", version, "pipelines", len(cfg.Pipelines))
+	log.Info("starting eztl", "version", version, "definitions", cfg.Definitions.Source)
 
-	a, err := app.New(cfg, app.DefaultRegistry(), log)
+	a, err := app.New(cfg, app.DefaultRegistry(), log, app.Options{Version: version})
 	if err != nil {
 		log.Error("invalid pipeline configuration", "err", err)
 		return 2
 	}
 	defer a.Close()
 	if *validate {
-		fmt.Printf("configuration OK: %d enabled pipeline(s)\n", len(a.Pipelines))
+		if cfg.Definitions.Source == config.DefinitionsDatabase {
+			fmt.Println("configuration OK (pipelines are loaded from the database at runtime)")
+			return 0
+		}
+		fmt.Printf("configuration OK: %d enabled pipeline(s)\n", len(a.Pipelines()))
 		return 0
 	}
 

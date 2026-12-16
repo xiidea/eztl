@@ -138,7 +138,7 @@ pipelines:
 	}
 	for _, want := range []string{
 		"engine.tick_interval", "engine.log_level", "store.connection", "store.lease_ttl",
-		"connections.db.driver", "connections.db.dsn", "pipelines[Bad_ID].id", "exactly one of cron or interval",
+		"connections.db: type must be postgres, sqlite or http", "pipelines[Bad_ID].id", "exactly one of cron or interval",
 		"source.type", "batch.size", "duplicate pipeline id", "bogus",
 	} {
 		if !strings.Contains(err.Error(), want) {

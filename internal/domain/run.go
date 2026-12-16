@@ -78,3 +78,21 @@ type Checkpoint struct {
 	FencingToken int64
 	UpdatedAt    time.Time
 }
+
+// RunRequest is an operator's request to run a pipeline now, outside its
+// schedule. It executes through the same lease + claim protocol as a
+// scheduled slot, with slot = RequestedAt truncated to the second.
+type RunRequest struct {
+	ID          string
+	PipelineID  string
+	RequestedBy string
+	RequestedAt time.Time
+}
+
+// Run request lifecycle states.
+const (
+	RunRequestPending = "pending"
+	RunRequestClaimed = "claimed"
+	RunRequestDone    = "done"
+	RunRequestExpired = "expired"
+)

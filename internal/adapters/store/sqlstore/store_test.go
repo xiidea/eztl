@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xiidea/eztl/internal/adapters/store/sqlstore"
 	"github.com/xiidea/eztl/internal/domain"
 	"github.com/xiidea/eztl/internal/testutil"
 )
@@ -260,6 +261,37 @@ func TestMigrateIsIdempotent(t *testing.T) {
 				}()
 			}
 			wg.Wait()
+		})
+	}
+}
+
+// Fresh databases migrated concurrently (pods starting together) end up with
+// every migration applied exactly once.
+func TestConcurrentMigrationsOnFreshDatabase(t *testing.T) {
+	for _, s := range testutil.Stores(t) {
+		t.Run(s.Name, func(t *testing.T) {
+			fresh, err := sqlstore.New(s.DB, s.Dialect, fmt.Sprintf("m%d_", time.Now().UnixNano()%1_000_000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wg sync.WaitGroup
+			for range 6 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if err := fresh.Migrate(ctx); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			wg.Wait()
+			var n int
+			if err := s.DB.QueryRow("SELECT COUNT(*) FROM " + fresh.Prefix() + "schema_migrations").Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n != sqlstore.SchemaVersion() {
+				t.Fatalf("applied %d migrations, want %d", n, sqlstore.SchemaVersion())
+			}
 		})
 	}
 }

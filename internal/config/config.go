@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strconv"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/xiidea/eztl/internal/adapters/sqldb"
 	"github.com/xiidea/eztl/internal/platform/retry"
-	"github.com/xiidea/eztl/internal/schedule"
 )
 
 // Config is the root document.
@@ -25,6 +25,22 @@ type Config struct {
 	Store       StoreConfig                 `yaml:"store"`
 	Connections map[string]ConnectionConfig `yaml:"connections"`
 	Pipelines   []PipelineConfig            `yaml:"pipelines"`
+	Definitions DefinitionsConfig           `yaml:"definitions"`
+}
+
+// Definition sources.
+const (
+	DefinitionsFile     = "file"
+	DefinitionsDatabase = "database"
+)
+
+// DefinitionsConfig selects where connections and pipelines come from.
+// "file" (default) uses this YAML; "database" uses the definitions managed by
+// the admin API, hot-reloaded every poll_interval. Connections in this file
+// (at least the state store) are always available in both modes.
+type DefinitionsConfig struct {
+	Source       string        `yaml:"source"`
+	PollInterval time.Duration `yaml:"poll_interval"`
 }
 
 // EngineConfig tunes the process.
@@ -47,19 +63,10 @@ type StoreConfig struct {
 	AutoMigrate *bool         `yaml:"auto_migrate"`
 }
 
-// ConnectionConfig is a named, pooled SQL connection shared by adapters.
-type ConnectionConfig struct {
-	Driver          string        `yaml:"driver"` // postgres | sqlite
-	DSN             string        `yaml:"dsn"`
-	MaxOpenConns    int           `yaml:"max_open_conns"`
-	MaxIdleConns    int           `yaml:"max_idle_conns"`
-	ConnMaxLifetime time.Duration `yaml:"conn_max_lifetime"`
-	ConnMaxIdleTime time.Duration `yaml:"conn_max_idle_time"`
-}
-
 // PipelineConfig declares one ETL pipeline.
 type PipelineConfig struct {
 	ID            string         `yaml:"id"`
+	Description   string         `yaml:"description,omitempty"`
 	Enabled       *bool          `yaml:"enabled"`
 	Schedule      ScheduleConfig `yaml:"schedule"`
 	MisfireGrace  time.Duration  `yaml:"misfire_grace"`
@@ -217,6 +224,9 @@ func applyEnvOverrides(c *Config, lookup func(string) (string, bool)) error {
 	dur("ETL_SHUTDOWN_TIMEOUT", &c.Engine.ShutdownTimeout)
 	dur("ETL_LEASE_TTL", &c.Store.LeaseTTL)
 	for name, conn := range c.Connections {
+		if !conn.IsSQL() {
+			continue
+		}
 		key := "ETL_CONN_" + strings.ToUpper(strings.NewReplacer("-", "_", ".", "_").Replace(name)) + "_DSN"
 		str(key, &conn.DSN)
 		c.Connections[name] = conn
@@ -248,34 +258,15 @@ func (c *Config) ApplyDefaults() {
 		c.Store.AutoMigrate = &t
 	}
 	for name, conn := range c.Connections {
-		setInt(&conn.MaxOpenConns, 10)
-		if conn.MaxIdleConns == 0 {
-			conn.MaxIdleConns = min(5, conn.MaxOpenConns)
-		}
-		setDur(&conn.ConnMaxLifetime, 30*time.Minute)
-		setDur(&conn.ConnMaxIdleTime, 5*time.Minute)
+		conn.Normalize()
 		c.Connections[name] = conn
 	}
 	for i := range c.Pipelines {
-		p := &c.Pipelines[i]
-		setInt(&p.MaxAttempts, 3)
-		setDur(&p.RunTimeout, time.Hour)
-		setDur(&p.RunRetryDelay, 30*time.Second)
-		if p.MisfireGrace == 0 {
-			p.MisfireGrace = 15 * time.Minute
-			if p.Schedule.Interval > 0 {
-				p.MisfireGrace = p.Schedule.Interval
-			}
-		}
-		setInt(&p.Batch.Size, 500)
-		setInt(&p.Batch.Buffer, 4)
-		setInt(&p.Batch.TransformWorkers, 1)
-		setInt(&p.Batch.LoadWorkers, 1)
-		p.Retry = p.Retry.WithDefaults()
+		c.Pipelines[i].ApplyDefaults()
 	}
+	setStr(&c.Definitions.Source, DefinitionsFile)
+	setDur(&c.Definitions.PollInterval, 5*time.Second)
 }
-
-var idRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 // Validate reports every problem at once.
 func (c *Config) Validate() error {
@@ -317,21 +308,15 @@ func (c *Config) Validate() error {
 
 	for name, conn := range c.Connections {
 		path := "connections." + name
-		if _, err := sqldb.DialectFor(conn.Driver); err != nil {
-			add(path+".driver", "%v", err)
+		if !ValidName(name) {
+			add(path, "name must match %s", connNameRe)
 		}
-		if conn.DSN == "" {
-			add(path+".dsn", "is required")
+		if err := conn.Validate(); err != nil {
+			add(path, "%v", err)
 		}
-		if conn.MaxOpenConns < 1 || conn.MaxOpenConns > 1000 {
-			add(path+".max_open_conns", "must be in [1,1000], got %d", conn.MaxOpenConns)
-		}
-		if conn.MaxIdleConns < 0 || conn.MaxIdleConns > conn.MaxOpenConns {
-			add(path+".max_idle_conns", "must be in [0,max_open_conns], got %d", conn.MaxIdleConns)
-		}
-		if conn.ConnMaxLifetime < 0 || conn.ConnMaxIdleTime < 0 {
-			add(path, "conn lifetimes must be >= 0")
-		}
+	}
+	if sc, ok := c.Connections[c.Store.Connection]; ok && !sc.IsSQL() {
+		add("store.connection", "%q must be a database connection", c.Store.Connection)
 	}
 
 	seen := map[string]bool{}
@@ -340,46 +325,25 @@ func (c *Config) Validate() error {
 		if p.ID != "" {
 			path = fmt.Sprintf("pipelines[%s]", p.ID)
 		}
-		if !idRe.MatchString(p.ID) {
-			add(path+".id", "must match %s, got %q", idRe, p.ID)
-		}
 		if seen[p.ID] {
 			add(path+".id", "duplicate pipeline id")
 		}
 		seen[p.ID] = true
-		if _, err := schedule.Parse(p.Schedule.Cron, p.Schedule.Interval, p.Schedule.Timezone); err != nil {
-			add(path+".schedule", "%v", err)
+		for _, pr := range p.Problems() {
+			add(path+pr.fieldPath(), "%s", pr.Message)
 		}
-		if p.MisfireGrace < 0 || p.RunTimeout <= 0 || p.RunRetryDelay < 0 {
-			add(path, "misfire_grace/run_retry_delay must be >= 0 and run_timeout > 0")
+	}
+	switch c.Definitions.Source {
+	case DefinitionsFile:
+	case DefinitionsDatabase:
+		if len(c.Pipelines) > 0 {
+			add("pipelines", "must be empty when definitions.source is database; load them with `eztl import`")
 		}
-		if p.MaxAttempts < 1 || p.MaxAttempts > 100 {
-			add(path+".max_attempts", "must be in [1,100], got %d", p.MaxAttempts)
-		}
-		b := p.Batch
-		if b.Size < 1 || b.Size > 100_000 {
-			add(path+".batch.size", "must be in [1,100000], got %d", b.Size)
-		}
-		if b.Buffer < 1 || b.Buffer > 1024 {
-			add(path+".batch.buffer", "must be in [1,1024], got %d", b.Buffer)
-		}
-		if b.TransformWorkers < 1 || b.TransformWorkers > 64 || b.LoadWorkers < 1 || b.LoadWorkers > 64 {
-			add(path+".batch", "transform_workers and load_workers must be in [1,64]")
-		}
-		if err := p.Retry.Validate(); err != nil {
-			add(path+".retry", "%v", err)
-		}
-		if p.Source.Type == "" {
-			add(path+".source.type", "is required")
-		}
-		if p.Destination.Type == "" {
-			add(path+".destination.type", "is required")
-		}
-		for j, t := range p.Transforms {
-			if t.Type == "" {
-				add(fmt.Sprintf("%s.transforms[%d].type", path, j), "is required")
-			}
-		}
+	default:
+		add("definitions.source", "must be file or database, got %q", c.Definitions.Source)
+	}
+	if c.Definitions.PollInterval < 500*time.Millisecond {
+		add("definitions.poll_interval", "must be >= 500ms")
 	}
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("invalid configuration:\n%w", err)
@@ -401,4 +365,54 @@ func setInt(p *int, v int) {
 	if *p == 0 {
 		*p = v
 	}
+}
+
+// Definitions is the importable subset of a config document.
+type Definitions struct {
+	Connections map[string]ConnectionConfig `yaml:"connections,omitempty"`
+	Pipelines   []PipelineConfig            `yaml:"pipelines,omitempty"`
+}
+
+// ParseDefinitions reads only `connections:` and `pipelines:` from a YAML
+// document (a full worker config or an export), interpolating ${ENV} and
+// applying defaults. Other top-level sections are ignored; unknown keys inside
+// connections/pipelines are errors. Validation is left to the caller.
+func ParseDefinitions(data []byte, lookup func(string) (string, bool)) (*Definitions, error) {
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return nil, fmt.Errorf("parse definitions: %w", err)
+	}
+	if err := interpolate(&root, lookup); err != nil {
+		return nil, err
+	}
+	var top map[string]yaml.Node
+	if len(root.Content) > 0 {
+		if err := root.Content[0].Decode(&top); err != nil {
+			return nil, fmt.Errorf("parse definitions: %w", err)
+		}
+	}
+	subset := map[string]*yaml.Node{}
+	for _, k := range []string{"connections", "pipelines"} {
+		if n, ok := top[k]; ok {
+			subset[k] = &n
+		}
+	}
+	b, err := yaml.Marshal(subset)
+	if err != nil {
+		return nil, err
+	}
+	var d Definitions
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&d); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("decode definitions: %w", err)
+	}
+	for n, c := range d.Connections {
+		c.Normalize()
+		d.Connections[n] = c
+	}
+	for i := range d.Pipelines {
+		d.Pipelines[i].ApplyDefaults()
+	}
+	return &d, nil
 }

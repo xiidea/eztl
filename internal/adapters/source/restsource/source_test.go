@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -197,6 +198,76 @@ func TestConfigValidation(t *testing.T) {
 	}
 	for i, raw := range bad {
 		if _, err := restsource.New(ports.BuildContext{BatchSize: 10}, raw); err == nil {
+			t.Errorf("case %d: expected error", i)
+		}
+	}
+}
+
+type fakeConns map[string]ports.HTTPConn
+
+func (f fakeConns) SQL(string) (ports.SQLConn, error) { return ports.SQLConn{}, errors.New("no sql") }
+func (f fakeConns) HTTP(n string) (ports.HTTPConn, error) {
+	c, ok := f[n]
+	if !ok {
+		return c, errors.New("unknown")
+	}
+	return c, nil
+}
+
+type countingLimiter struct{ n atomic.Int32 }
+
+func (c *countingLimiter) Wait(context.Context) error { c.n.Add(1); return nil }
+
+func TestHTTPConnection(t *testing.T) {
+	var seen *http.Request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r
+		_ = json.NewEncoder(w).Encode(items(0, 2))
+	}))
+	defer srv.Close()
+	base, _ := url.Parse(srv.URL + "/api/v2")
+	lim := &countingLimiter{}
+	conn := ports.HTTPConn{
+		Name: "crm", BaseURL: base, Client: srv.Client(), Timeout: time.Second, Limiter: lim,
+		Headers: http.Header{"Authorization": {"Bearer conn-token"}, "X-Client": {"eztl"}},
+		Query:   url.Values{"tenant": {"7"}},
+	}
+	bc := ports.BuildContext{BatchSize: 10, Connections: fakeConns{"crm": conn}}
+	newSrc := func(raw map[string]any) ports.Source {
+		s, err := restsource.New(bc, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	a := newSrc(map[string]any{"connection": "crm", "path": "/items?status=open", "headers": map[string]any{"X-Client": "override"}})
+	b := newSrc(map[string]any{"connection": "crm", "path": "orders"})
+
+	recs, _, err := collect(t, a, "")
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("a: %v %v", recs, err)
+	}
+	if seen.URL.Path != "/api/v2/items" || seen.URL.Query().Get("status") != "open" || seen.URL.Query().Get("tenant") != "7" {
+		t.Fatalf("url: %s", seen.URL)
+	}
+	if seen.Header.Get("Authorization") != "Bearer conn-token" || seen.Header.Get("X-Client") != "override" {
+		t.Fatalf("headers: %v", seen.Header)
+	}
+	if _, _, err := collect(t, b, ""); err != nil || seen.URL.Path != "/api/v2/orders" {
+		t.Fatalf("b: %s %v", seen.URL, err)
+	}
+	if lim.n.Load() != 2 {
+		t.Fatalf("both sources must share the connection limiter, got %d waits", lim.n.Load())
+	}
+
+	for i, raw := range []map[string]any{
+		{"connection": "crm", "url": "http://x"},
+		{"connection": "crm", "path": "/x", "auth": map[string]any{"type": "bearer", "token": "t"}},
+		{"connection": "crm", "path": "https://evil.example/x"},
+		{"connection": "nope", "path": "/x"},
+		{"url": "http://x", "path": "/x"},
+	} {
+		if _, err := restsource.New(bc, raw); err == nil {
 			t.Errorf("case %d: expected error", i)
 		}
 	}

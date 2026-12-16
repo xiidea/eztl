@@ -125,6 +125,10 @@ func (c Conns) SQL(name string) (ports.SQLConn, error) {
 	return conn, nil
 }
 
+func (c Conns) HTTP(name string) (ports.HTTPConn, error) {
+	return ports.HTTPConn{}, fmt.Errorf("unknown http connection %q", name)
+}
+
 // MemSource is an in-memory source over a fixed record set. Cursor = next index.
 type MemSource struct {
 	Records   []domain.Record

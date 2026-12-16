@@ -16,6 +16,8 @@ type Schedule interface {
 	// Slot returns the most recent scheduled time <= now, provided it is no
 	// older than grace (misfire policy "coalesce": older missed slots are skipped).
 	Slot(now time.Time, grace time.Duration) (time.Time, bool)
+	// Next returns the first slot strictly after now.
+	Next(now time.Time) time.Time
 	String() string
 }
 
@@ -70,12 +72,22 @@ func (iv Interval) Slot(now time.Time, grace time.Duration) (time.Time, bool) {
 	return slot, true
 }
 
+func (iv Interval) Next(now time.Time) time.Time {
+	ms := now.UnixMilli()
+	step := time.Duration(iv).Milliseconds()
+	return time.UnixMilli(ms - ms%step + step).UTC()
+}
+
 func (iv Interval) String() string { return "every " + time.Duration(iv).String() }
 
 type cronSchedule struct {
 	expr  string
 	sched cron.Schedule
 	loc   *time.Location
+}
+
+func (c *cronSchedule) Next(now time.Time) time.Time {
+	return c.sched.Next(now.In(c.loc)).UTC()
 }
 
 func (c *cronSchedule) String() string { return "cron " + c.expr + " (" + c.loc.String() + ")" }

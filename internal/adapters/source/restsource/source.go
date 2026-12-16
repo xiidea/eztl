@@ -23,6 +23,11 @@ import (
 
 // Config is the YAML shape of a rest source.
 type Config struct {
+	// Connection names an http connection (base URL, auth, default headers,
+	// shared rate limit); Path is appended to its base URL. Alternatively set
+	// URL (and Auth) inline.
+	Connection       string            `yaml:"connection"`
+	Path             string            `yaml:"path"`
 	URL              string            `yaml:"url"`
 	Method           string            `yaml:"method"` // GET (default) | POST
 	Headers          map[string]string `yaml:"headers"`
@@ -65,6 +70,10 @@ type Source struct {
 	client  *http.Client
 	limiter *ratelimit.Limiter
 	base    *url.URL
+	// From the http connection (empty for inline sources).
+	connLimiter interface{ Wait(context.Context) error }
+	connHeaders http.Header
+	connQuery   url.Values
 }
 
 // New is the registry factory.
@@ -73,16 +82,60 @@ func New(bc ports.BuildContext, raw map[string]any) (ports.Source, error) {
 	if err := confutil.Decode(raw, &c); err != nil {
 		return nil, err
 	}
+	src := &Source{client: bc.HTTPClient}
+	if c.Connection != "" {
+		if c.URL != "" || c.Auth.Type != "" {
+			return nil, errors.New("with connection, set path instead of url, and configure auth on the connection")
+		}
+		if bc.Connections == nil {
+			return nil, errors.New("no connection provider")
+		}
+		hc, err := bc.Connections.HTTP(c.Connection)
+		if err != nil {
+			return nil, err
+		}
+		full, err := joinPath(hc.BaseURL, c.Path)
+		if err != nil {
+			return nil, err
+		}
+		c.URL = full
+		if c.Timeout == 0 {
+			c.Timeout = hc.Timeout
+		}
+		src.client, src.connLimiter, src.connHeaders, src.connQuery = hc.Client, hc.Limiter, hc.Headers, hc.Query
+	} else if c.Path != "" {
+		return nil, errors.New("path requires connection; use url for inline sources")
+	}
 	applyDefaults(&c, bc.BatchSize)
 	u, err := validate(c)
 	if err != nil {
 		return nil, err
 	}
-	client := bc.HTTPClient
-	if client == nil {
-		client = &http.Client{}
+	if src.client == nil {
+		src.client = &http.Client{}
 	}
-	return &Source{cfg: c, client: client, limiter: ratelimit.New(c.RateLimit), base: u}, nil
+	src.cfg, src.base, src.limiter = c, u, ratelimit.New(c.RateLimit)
+	return src, nil
+}
+
+// joinPath appends path (which may carry its own query) to base.
+func joinPath(base *url.URL, path string) (string, error) {
+	p, err := url.Parse(path)
+	if err != nil {
+		return "", fmt.Errorf("invalid path %q: %w", path, err)
+	}
+	if p.IsAbs() || p.Host != "" {
+		return "", fmt.Errorf("path %q must be relative to the connection's base_url", path)
+	}
+	u := base.JoinPath(p.Path)
+	q := u.Query()
+	for k, vs := range p.Query() {
+		for _, v := range vs {
+			q.Add(k, v)
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
 }
 
 func applyDefaults(c *Config, batch int) {
@@ -200,6 +253,11 @@ func (st *stream) Next(ctx context.Context) (domain.Batch, error) {
 	if st.pos.Done || (s.cfg.MaxPages > 0 && st.pos.Pages >= s.cfg.MaxPages) {
 		return domain.Batch{}, io.EOF
 	}
+	if s.connLimiter != nil {
+		if err := s.connLimiter.Wait(ctx); err != nil {
+			return domain.Batch{}, err
+		}
+	}
 	if err := s.limiter.Wait(ctx); err != nil {
 		return domain.Batch{}, err
 	}
@@ -246,6 +304,9 @@ func (st *stream) fetch(ctx context.Context) (any, error) {
 	s, p := st.s, st.s.cfg.Pagination
 	u := *s.base
 	q := u.Query()
+	for k, vs := range s.connQuery {
+		q[k] = append([]string(nil), vs...)
+	}
 	for k, v := range s.cfg.Query {
 		q.Set(k, v)
 	}
@@ -277,6 +338,9 @@ func (st *stream) fetch(ctx context.Context) (any, error) {
 	req.Header.Set("Accept", "application/json")
 	if reqBody != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, vs := range s.connHeaders {
+		req.Header[k] = append([]string(nil), vs...)
 	}
 	for k, v := range s.cfg.Headers {
 		req.Header.Set(k, v)

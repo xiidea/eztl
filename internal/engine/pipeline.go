@@ -23,7 +23,10 @@ type Concurrency struct {
 
 // Pipeline is a fully wired, validated pipeline ready for execution.
 type Pipeline struct {
-	ID          string
+	ID string
+	// Version fingerprints the definition (spec + referenced connections).
+	// Reconcile keeps a running instance when the version is unchanged.
+	Version     string
 	Schedule    schedule.Schedule
 	Source      ports.Source
 	Transformer ports.Transformer // nil = identity

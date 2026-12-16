@@ -109,3 +109,17 @@ func TestParseErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestNext(t *testing.T) {
+	cron := mustParse(t, "*/15 * * * *", 0, "")
+	if got := cron.Next(at("2026-12-16T10:37:12Z")); !got.Equal(at("2026-12-16T10:45:00Z")) {
+		t.Fatalf("cron next %v", got)
+	}
+	if got := cron.Next(at("2026-12-16T10:45:00Z")); !got.Equal(at("2026-12-16T11:00:00Z")) {
+		t.Fatalf("cron next must be strictly after now: %v", got)
+	}
+	iv := mustParse(t, "", 5*time.Minute, "")
+	if got := iv.Next(at("2026-12-16T10:05:00Z")); !got.Equal(at("2026-12-16T10:10:00Z")) {
+		t.Fatalf("interval next %v", got)
+	}
+}
