@@ -171,6 +171,7 @@ var envRe = regexp.MustCompile(`\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`
 // in comments or keys). `$$` escapes a literal `$`. Unset variables without a
 // default are a hard error so secrets are never silently empty.
 func interpolate(n *yaml.Node, lookup func(string) (string, bool)) error {
+	lookup = withFileFallback(lookup)
 	var missing []string
 	var walk func(*yaml.Node)
 	walk = func(n *yaml.Node) {
@@ -206,6 +207,26 @@ func interpolate(n *yaml.Node, lookup func(string) (string, bool)) error {
 		return fmt.Errorf("config references unset environment variables: %s", strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+// withFileFallback resolves ${VAR} from the file named by VAR_FILE when VAR
+// itself is unset (the Docker/Kubernetes secret-file convention), so secrets
+// can be mounted as files instead of living in the environment.
+func withFileFallback(lookup func(string) (string, bool)) func(string) (string, bool) {
+	return func(key string) (string, bool) {
+		if v, ok := lookup(key); ok {
+			return v, true
+		}
+		path, ok := lookup(key + "_FILE")
+		if !ok || path == "" {
+			return "", false
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return "", false
+		}
+		return strings.TrimRight(string(b), "\r\n"), true
+	}
 }
 
 // applyEnvOverrides applies well-known ETL_* variables on top of the file.

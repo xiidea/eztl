@@ -82,17 +82,45 @@ jobs:
       - name: Test (SQLite + PostgreSQL variants)
         run: go test -race -count=1 -tags integration ./...
 
-  docker:
-    name: Docker build
+  web:
+    name: Console (format, tests, build)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-fund --no-audit
+      - name: Prettier
+        run: npx prettier --check "src/**/*.{ts,html,css}"
+      - name: Unit tests (Vitest)
+        run: npx ng test --watch=false
+      - name: Production build
+        run: npx ng build
+
+  docker:
+    name: Docker build (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - image: eztl
+            context: .
+          - image: eztl-web
+            context: web
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - name: Build (no push)
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ matrix.context }}
           platforms: linux/amd64,linux/arm64
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}

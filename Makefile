@@ -4,7 +4,7 @@ PG_TEST_PORT ?= 55432
 PG_TEST_DSN ?= postgres://etl:etl@127.0.0.1:$(PG_TEST_PORT)/etl?sslmode=disable
 COMPOSE := docker compose -f deploy/docker/docker-compose.yml
 
-.PHONY: build test test-race test-integration pg-up pg-down vet fmt validate seed-sqlite run-local run-replicas docker-build compose-up compose-down k8s-apply clean
+.PHONY: web-install web-test web-build web-serve run-admin build test test-race test-integration pg-up pg-down vet fmt validate seed-sqlite run-local run-replicas docker-build compose-up compose-down k8s-apply clean
 
 build:            ## Build the binary into ./bin/eztl
 	CGO_ENABLED=0 go build -trimpath -o bin/eztl ./cmd/eztl
@@ -59,8 +59,9 @@ run-replicas: build  ## Run 3 local processes sharing the SQLite state store (Ct
 docker-build:
 	docker build -t $(IMAGE) .
 
-compose-up:       ## PostgreSQL + 3 engine replicas
-	$(COMPOSE) up --build -d --scale eztl=3
+compose-up:       ## PostgreSQL + admin API + console (http://localhost:8080) + 3 workers
+	deploy/docker/generate-secrets.sh
+	$(COMPOSE) up --build -d
 
 compose-down:
 	$(COMPOSE) down -v
@@ -70,3 +71,22 @@ k8s-apply:        ## Apply manifests (edit deploy/k8s/secret.yaml first!)
 
 clean:
 	rm -rf bin data
+
+web-install:      ## Install console dependencies
+	cd web && npm ci --no-fund --no-audit
+
+web-test:         ## Console: prettier check + Vitest
+	cd web && npx prettier --check "src/**/*.{ts,html,css}" && npx ng test --watch=false
+
+web-build:        ## Console production build (web/dist)
+	cd web && npx ng build
+
+web-serve:        ## Console dev server on http://localhost:4200 (API on :8090)
+	cd web && npx ng serve
+
+run-admin: build  ## Admin API on :8090 against the local SQLite state (dev secrets!)
+	ETL_CONFIG=configs/local-sqlite.yaml ETL_AUTH_LOCAL_ENABLED=true \
+	ETL_AUTH_JWT_SECRET=dev-only-jwt-secret-0123456789abcdef0123 \
+	ETL_CRYPTO_KEY=$${ETL_CRYPTO_KEY:-ZGV2LW9ubHkta2V5LWRvLW5vdC11c2UtaW4tcHJvZCE=} \
+	ETL_AUTH_BOOTSTRAP_USERNAME=admin ETL_AUTH_BOOTSTRAP_PASSWORD=change-me-at-first-login \
+	ETL_ADMIN_HTTP_ADDR=127.0.0.1:8090 ETL_ADMIN_CORS_ORIGINS=http://localhost:4200 ./bin/eztl admin

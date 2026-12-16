@@ -1,5 +1,6 @@
-# Config for docker-compose: one PostgreSQL holds source, warehouse and state
-# schemas; scale the `etl` service to simulate multiple replicas.
+# Shared by `eztl` (workers) and `eztl admin` in docker-compose. Pipelines and
+# connections live in the database (managed via the console / API); this file
+# only says how to reach the state store and how to authenticate.
 engine:
   log_level: info
   tick_interval: 3s
@@ -10,55 +11,24 @@ store:
   connection: state
   lease_ttl: 15s
 
+definitions:
+  source: database
+  poll_interval: 3s
+
 connections:
   state:
-    driver: postgres
-    dsn: "${ETL_STATE_DSN:-postgres://etl:etl@postgres:5432/etl?sslmode=disable}"
-    max_open_conns: 4
-  source:
-    driver: postgres
-    dsn: "${ETL_SOURCE_DSN:-postgres://etl:etl@postgres:5432/etl?sslmode=disable}"
-    max_open_conns: 3
-  warehouse:
-    driver: postgres
-    dsn: "${ETL_WAREHOUSE_DSN:-postgres://etl:etl@postgres:5432/etl?sslmode=disable}"
+    type: postgres
+    dsn: "postgres://etl:${ETL_DB_PASSWORD}@postgres:5432/etl?sslmode=disable"
     max_open_conns: 4
 
-pipelines:
-  - id: orders-sync
-    schedule: { interval: 15s }
-    batch: { size: 500, buffer: 4, transform_workers: 2, load_workers: 1 }
-    source:
-      type: rdbms
-      connection: source
-      table: app.orders
-      key_columns: [updated_at, id]     # incremental; maintained by a trigger (init.sql)
-      # Late-commit safety lag; short for the demo, use > your longest write transaction in production.
-      where: "updated_at < now() - interval '10 seconds'"
-      rate_limit: { qps: 20 }
-    transforms:
-      - type: rename
-        mapping: { amount_cents: amount }
-      - type: cast
-        fields:
-          amount: { type: float, default: 0 }
-      # No status/deleted_at filter: every change must reach the warehouse.
-      # Live rows are selected by the analytics.orders_current view.
-      - type: mask
-        fields: [email]
-        strategy: hash
-        salt: "${ETL_PII_SALT:-demo-salt}"
-    destination:
-      type: rdbms
-      connection: warehouse
-      table: analytics.orders
-      columns:
-        order_id: id
-        email_hash: email
-        status: status
-        amount_cents: amount
-        source_updated_at: updated_at
-        deleted_at: deleted_at
-      conflict_keys: [order_id]
-      version_column: source_updated_at
-      run_key_column: etl_run_key
+admin:
+  http_addr: ":8090"
+  cors_origins: ["http://localhost:8080"]
+
+auth:
+  local_enabled: true
+  oidc_enabled: ${ETL_AUTH_OIDC_ENABLED:-false}
+  # The issuer as the browser sees it (tokens' iss); keys are fetched over the compose network.
+  oidc_issuer: "http://localhost:8081/realms/eztl"
+  oidc_client_id: eztl-console
+  oidc_jwks_url: "http://keycloak:8080/realms/eztl/protocol/openid-connect/certs"

@@ -9,6 +9,7 @@ destination therefore slows down API calls instead of buffering responses in
 memory.
 
 - [Quick example](#quick-example)
+- [HTTP connections](#http-connections)
 - [Options reference](#options-reference)
 - [Requests: URL, query, headers, body](#requests)
 - [Authentication](#authentication)
@@ -59,11 +60,58 @@ pipelines:
       version_column: source_updated_at
 ```
 
+## HTTP connections
+
+The recommended setup puts the API's base URL, credentials and limits in a named **`http`
+connection**, created in the console, through the admin API, or under `connections:` in a config
+file. Sources then reference the connection and give only a `path`:
+
+```yaml
+connections:
+  catalog:
+    type: http
+    base_url: https://api.example.com/v2
+    auth: { type: bearer, token: "${CATALOG_TOKEN}" }   # stored encrypted when managed via the API
+    headers: { X-Client: eztl }                          # default headers
+    query: { tenant: acme }                              # default query parameters
+    timeout: 20s
+    rate_limit: { qps: 5, burst: 1 }                     # shared by every pipeline using it
+    max_conns_per_host: 8
+    tls: { ca_pem: "-----BEGIN CERTIFICATE-----..." }   # optional private CA
+
+pipelines:
+  - id: products
+    source:
+      type: rest
+      connection: catalog
+      path: /products?status=active   # joined to base_url; may carry its own query
+      records_path: data.items
+      pagination: { type: cursor, cursor_param: after, cursor_path: meta.next_cursor }
+```
+
+Why use a connection:
+
+- **One shared rate limit.** Every pipeline using the connection draws from the same token
+  bucket, so their combined calls respect the API's quota on each worker. A source can still set
+  its own, stricter `rate_limit`.
+- **Credentials in one place.** With database-managed definitions, the token, password or
+  header value is encrypted at rest, never returned by the API, and rotated without touching
+  pipelines.
+- **Private CAs** through `tls.ca_pem`.
+
+The order of precedence for a request is: connection defaults, then source `headers`/`query`
+(which override same-named entries), then pagination parameters. With a connection, `url` and
+`auth` must not be set on the source.
+
+Inline sources (`url:` and `auth:` on the source itself, no connection) keep working as before.
+
 ## Options reference
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `url` | string | **required** | Absolute `http://` or `https://` URL. It may include a query string; those parameters are kept. |
+| `connection` | string | — | Name of an `http` connection (recommended). Mutually exclusive with `url`. |
+| `path` | string | — | Path (and optional query) appended to the connection's `base_url`. Requires `connection`. |
+| `url` | string | required without `connection` | Absolute `http://` or `https://` URL. It may include a query string; those parameters are kept. |
 | `method` | `GET` \| `POST` | `GET` | Case-insensitive. |
 | `query` | map | — | Extra query parameters, **set** on every request (they replace a same-named parameter already in `url`). |
 | `headers` | map | — | Extra request headers. Can override the default `Accept`. |
@@ -205,8 +253,9 @@ run catches it, since every run is a full pass (see below).
 **Client-side rate limit.** `rate_limit` is a token bucket applied before every
 request. Only one replica runs a given pipeline at a time (because of the pipeline lease), so the
 limit is effectively **global** for the pipeline, however many pods are
-running. Several pipelines calling the same API each have their own bucket, so
-their limits add up. Divide the API quota among them.
+running. Pipelines that share an [HTTP connection](#http-connections) also share its bucket. Inline
+sources each have their own, so their limits add up: divide the API quota among them, or move them
+onto a shared connection.
 
 **Retries** use the pipeline's `retry` policy (exponential backoff with full jitter):
 
@@ -291,7 +340,7 @@ These are current, known gaps. Most are small additions to `internal/adapters/so
 | `records_path` is dot-separated object keys only: no array indexing, no keys containing `.` | Unusual response shapes | — |
 | JSON only | XML/CSV/NDJSON APIs unsupported | — |
 | Static credentials; no OAuth2 client-credentials / refresh flow | Short-lived tokens expire mid-life of the pod | Use a long-lived token, or restart pods on rotation |
-| No custom TLS settings (CA bundle, mTLS client certs) | Private CAs / mTLS APIs | The system CA store is used; mount your CA and set `SSL_CERT_FILE` |
+| No mTLS client certificates | APIs requiring client certificates | Private CAs are supported via the connection's `tls.ca_pem` |
 | Retryable status set is fixed | Some APIs signal transient errors with other codes | — |
 | Error messages include up to 512 bytes of the error response body | Could expose data in logs if an API echoes sensitive content | — |
 | Integers beyond int64 lose precision | Large unsigned IDs | Ask the API for string IDs |

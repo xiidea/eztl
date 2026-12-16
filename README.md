@@ -13,11 +13,15 @@ Easy ETL is a production-grade, declarative ETL engine in Go. It runs as many in
 * **Crash-safe.** Checkpoints track the contiguous loaded watermark, destinations write with idempotent upserts, and SIGTERM drains gracefully: in-flight batches finish and another replica resumes the run.
 * **Backpressure.** Pull-based sources and bounded channels between extract → transform → load, ordered parallel transforms, configurable batch, worker and pool sizes, token-bucket limits, `Retry-After` aware retries.
 * **Hexagonal.** Sources, transforms, destinations and the state store are ports. New adapters are one interface plus one `Register` call.
+* **Console and admin API.** Manage connections (databases and HTTP APIs, with encrypted write-only secrets) and pipelines from an Angular console or a REST API. Workers hot-reload changes in seconds. Includes validate, preview, run now, run history, worker health, audit log, local accounts and OIDC sign-in. See [docs/admin](docs/admin/README.md).
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
+| [docs/admin/README.md](docs/admin/README.md) | **Console and admin API**: getting started, configuration, Kubernetes, moving from YAML |
+| [docs/admin/auth.md](docs/admin/auth.md) | Local accounts, OIDC/Keycloak, roles |
+| [docs/admin/api.md](docs/admin/api.md) | REST API reference and problem types (OpenAPI at `/api/v1/openapi.yaml`) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design rationale, anti-double-execution protocol, backpressure, failure matrix |
 | [docs/sources/rdbms.md](docs/sources/rdbms.md) | RDBMS source: keyset/offset, **soft-delete sync pattern**, views, protecting the source |
 | [docs/sources/rest.md](docs/sources/rest.md) | REST source: every option, pagination strategies, auth, retries, recipes, troubleshooting |
@@ -43,7 +47,7 @@ git clone https://github.com/xiidea/eztl && cd eztl && make build   # ./bin/eztl
 
 ```
 eztl/
-├── cmd/eztl/main.go                     # entrypoint: run | -once | -validate | -healthcheck
+├── cmd/eztl/                            # worker (default) | admin | import | export | -once | -validate
 ├── internal/
 │   ├── domain/                          # Record, Batch, Cursor, Run, Lease, Checkpoint, error classes
 │   ├── ports/                           # Source/Stream, Transformer, Destination, Lease/Run/CheckpointStore
@@ -51,7 +55,11 @@ eztl/
 │   ├── engine/                          # Scheduler (lease+claim), Executor (bounded pipeline), lease guard
 │   ├── schedule/                        # cron / epoch-aligned interval -> deterministic slots
 │   ├── config/                          # YAML + ${ENV} interpolation + ETL_* overrides + validation
-│   ├── app/                             # composition root (wiring, probes, lifecycle)
+│   ├── app/                             # worker runtime: wiring, hot reload, pool GC, heartbeats, preview
+│   ├── definitions/                     # connections/pipelines in the state DB (encrypted secrets), file/db sources
+│   ├── service/                         # validate / import / export use cases (CLI + API)
+│   ├── admin/                           # admin REST API, OpenAPI spec
+│   │   └── auth/                        # local accounts (bcrypt, HS256) + OIDC, roles, revocation
 │   ├── adapters/
 │   │   ├── sqldb/                       # dialects (postgres, sqlite), error classification, key codec
 │   │   ├── store/sqlstore/              # leases, runs, checkpoints (fenced)
@@ -59,13 +67,14 @@ eztl/
 │   │   ├── source/restsource/           # page/offset/cursor pagination, auth, rate limit, Retry-After
 │   │   ├── destination/rdbmsdest/       # chunked multi-row insert / upsert / insert_ignore, tx per batch
 │   │   └── transform/                   # select, rename, filter, cast(+defaults), mask
-│   ├── platform/                        # retry, ratelimit, metrics (Prometheus text), httpserver, confutil
+│   ├── platform/                        # retry, ratelimit, secrets (AES-GCM envelope), metrics, httpserver
 │   └── testutil/                        # SQLite/Postgres stores, in-memory source/destination fakes
 ├── test/integration/                    # end-to-end through the real composition root
+├── web/                                 # Angular 21 + Tailwind console (Dockerfile, nginx, runtime config.js)
 ├── configs/{example,local-sqlite}.yaml
 ├── deploy/
-│   ├── docker/{docker-compose.yml,config.yaml,init.sql}
-│   └── k8s/{namespace,serviceaccount,configmap,secret,deployment,service,hpa,pdb,kustomization}.yaml
+│   ├── docker/{docker-compose.yml,config.yaml,demo-definitions.yaml,init.sql,generate-secrets.sh,keycloak/}
+│   └── k8s/{configmap,secret,deployment,admin,web,ingress,networkpolicy,hpa,pdb,...}.yaml
 │       └── optional/keda-scaledobject.yaml
 ├── docs/ARCHITECTURE.md
 ├── Dockerfile  Makefile
@@ -107,10 +116,12 @@ make run-replicas       # three processes sharing the SQLite state store
 ETL_CONFIG=configs/local-sqlite.yaml ./bin/eztl -once   # run current slots once and exit
 ```
 
-### Multiple instances with Docker
+### Console, admin API and multiple workers with Docker
 
 ```bash
-make compose-up         # Postgres (seeded with 20k orders) + 3 engine replicas
+deploy/docker/generate-secrets.sh   # once
+make compose-up         # Postgres (20k demo orders) + admin API + console (http://localhost:8080) + 3 workers
+# sign in as "admin" with the password in deploy/docker/secrets/bootstrap_password
 docker compose -f deploy/docker/docker-compose.yml exec postgres \
   psql -U etl -d etl -c "SELECT run_key, status, owner, attempt, records_in FROM etl_runs ORDER BY 1"
 docker compose -f deploy/docker/docker-compose.yml up -d --scale eztl=5   # scale freely
@@ -127,10 +138,10 @@ The host port for the demo Postgres is `5433` (override with `ETL_DEMO_PG_PORT`)
 
 ## Deploying to Kubernetes
 
-1. Build and push the image: `docker build -t ghcr.io/xiidea/eztl:<tag> .` and set `images:` in `deploy/k8s/kustomization.yaml`.
-2. Provide secrets. `deploy/k8s/secret.yaml` is a **template**; in production, source it from External Secrets/Sealed Secrets and drop it from the kustomization.
-3. Edit pipelines in `deploy/k8s/configmap.yaml`. Validate first: `eztl -config config.yaml -validate`.
-4. `kubectl apply -k deploy/k8s`.
+1. Set image tags for `ghcr.io/xiidea/eztl` and `ghcr.io/xiidea/eztl-web` in `deploy/k8s/kustomization.yaml`.
+2. Provide secrets. `deploy/k8s/secret.yaml` holds two **templates** (`eztl-secrets` for workers and admin, `eztl-admin-secrets` for admin only). In production, source them from External Secrets/Sealed Secrets and drop the file from the kustomization.
+3. Set the Ingress host and TLS secret in `deploy/k8s/ingress.yaml`.
+4. `kubectl apply -k deploy/k8s`, sign in to the console as the bootstrap admin, and create connections and pipelines there (or `eztl import` the example `definitions.yaml`). See [docs/admin](docs/admin/README.md#kubernetes).
 
 What the manifests set up:
 

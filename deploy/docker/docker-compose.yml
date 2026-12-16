@@ -1,40 +1,121 @@
-# Multi-instance demo: `docker compose -f deploy/docker/docker-compose.yml up --build --scale eztl=3`
+# Easy ETL demo: PostgreSQL + admin API + console + 3 workers.
+#
+#   ./generate-secrets.sh                                   # once
+#   docker compose up --build -d                            # console: http://localhost:8080
+#   ETL_AUTH_OIDC_ENABLED=true OIDC_AUTHORITY=http://localhost:8081/realms/eztl \
+#     docker compose --profile oidc up -d                   # + Keycloak sign-in
+#
+# Secrets are files under ./secrets mounted at /run/secrets; configs read them
+# through ${VAR} -> VAR_FILE fallback, so no secret is an environment value.
+x-eztl-env: &eztl-env
+  ETL_CONFIG: /etc/eztl/config.yaml
+  ETL_DB_PASSWORD_FILE: /run/secrets/db_password
+  ETL_CRYPTO_KEY_FILE: /run/secrets/crypto_key
+  ETL_AUTH_JWT_SECRET_FILE: /run/secrets/jwt_secret
+  ETL_AUTH_OIDC_ENABLED: ${ETL_AUTH_OIDC_ENABLED:-false}
+
+x-eztl: &eztl
+  build: { context: ../.., dockerfile: Dockerfile }
+  image: eztl:local
+  depends_on:
+    postgres: { condition: service_healthy }
+  volumes:
+    - ./config.yaml:/etc/eztl/config.yaml:ro
+  secrets: [db_password, crypto_key, jwt_secret, bootstrap_password]
+
 services:
   postgres:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: etl
-      POSTGRES_PASSWORD: etl
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
       POSTGRES_DB: etl
+    secrets: [db_password]
     ports: ["${ETL_DEMO_PG_PORT:-5433}:5432"]
     volumes:
       - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U etl -d etl"]
       interval: 2s
       timeout: 3s
       retries: 30
 
-  eztl:
-    build:
-      context: ../..
-      dockerfile: Dockerfile
-    image: eztl:local
-    depends_on:
-      postgres: { condition: service_healthy }
+  # Management API (also creates the bootstrap admin on an empty database).
+  admin:
+    <<: *eztl
+    command: ["admin"]
     environment:
-      ETL_CONFIG: /etc/eztl/config.yaml
-      ETL_PII_SALT: change-me
-      # instance_id defaults to the container hostname => unique per replica
+      <<: *eztl-env
+      ETL_AUTH_BOOTSTRAP_USERNAME: admin
+      ETL_AUTH_BOOTSTRAP_PASSWORD_FILE: /run/secrets/bootstrap_password
+    ports: ["8090:8090"]
+    healthcheck:
+      test: ["CMD", "/eztl", "-healthcheck", "http://127.0.0.1:8090/readyz"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # One-shot: loads the demo connections and pipeline (eztl import).
+  seed:
+    <<: *eztl
+    command: ["import", "-f", "/etc/eztl/demo-definitions.yaml", "-actor", "seed"]
+    environment:
+      <<: *eztl-env
     volumes:
       - ./config.yaml:/etc/eztl/config.yaml:ro
-    stop_grace_period: 30s   # > engine.shutdown_timeout (20s)
+      - ./demo-definitions.yaml:/etc/eztl/demo-definitions.yaml:ro
+    restart: "no"
+    depends_on:
+      admin: { condition: service_healthy }
+
+  # Workers: scale freely; each pipeline runs on exactly one at a time.
+  eztl:
+    <<: *eztl
+    environment:
+      <<: *eztl-env
     deploy:
       replicas: 3
       resources:
         limits: { cpus: "0.5", memory: 256M }
+    stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "/eztl", "-healthcheck", "http://127.0.0.1:8080/healthz"]
       interval: 10s
       timeout: 3s
       retries: 3
+
+  # Console.
+  web:
+    build: { context: ../../web }
+    image: eztl-web:local
+    environment:
+      API_BASE: http://localhost:8090/api/v1
+      OIDC_AUTHORITY: ${OIDC_AUTHORITY:-}
+      OIDC_CLIENT_ID: eztl-console
+    ports: ["8080:8080"]
+    depends_on:
+      admin: { condition: service_healthy }
+
+  # Optional identity provider (docker compose --profile oidc ...).
+  keycloak:
+    profiles: [oidc]
+    image: quay.io/keycloak/keycloak:26.3
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: kcadmin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: kcadmin-dev-only
+      KC_HOSTNAME: http://localhost:8081
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    ports: ["8081:8080"]
+    volumes:
+      - ./keycloak/realm-eztl.json:/opt/keycloak/data/import/realm-eztl.json:ro
+
+secrets:
+  db_password: { file: ./secrets/db_password }
+  crypto_key: { file: ./secrets/crypto_key }
+  jwt_secret: { file: ./secrets/jwt_secret }
+  bootstrap_password: { file: ./secrets/bootstrap_password }
+
+volumes:
+  pgdata:

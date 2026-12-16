@@ -1,0 +1,43 @@
+# Default-deny ingress for the namespace, then open exactly what is needed.
+# Egress is left open: workers must reach your databases and APIs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: eztl
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Console and API are reached only through the ingress controller.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-controller
+  namespace: eztl
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/name, operator: In, values: [eztl-admin, eztl-web] }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+---
+# Workers expose only probes/metrics (8080); allow the monitoring namespace to scrape.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-worker-metrics
+  namespace: eztl
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: eztl }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }
+      ports:
+        - { port: 8080, protocol: TCP }

@@ -55,7 +55,7 @@ hook and delete support in the destination.
 | **Missed slots are coalesced, not back-filled** | Only the latest slot within `misfire_grace` runs. If the cluster was down for 3 hourly slots, one run happens. With incremental sources that run catches up on all the data anyway. |
 | **Overlapping runs are skipped** | If a run lasts longer than the schedule interval, slots that come due meanwhile are skipped (the lease is busy). The next slot runs after it finishes, if within `misfire_grace`. |
 | **Start latency** | Runs start up to `tick_interval + tick_jitter` (default 5s + 1s) after the slot time. |
-| **No manual trigger / backfill API** | `eztl -once` runs only each pipeline's **current** slot, and skips it if already done. To re-run, see [recipes](#operational-recipes). |
+| **No backfill** | "Run now" (console or `POST /pipelines/{id}/runs`) runs a pipeline immediately under the normal lease protocol, but there is no "re-run the 10:00 slot" action. Two requests within the same second coalesce into one run. To re-run a past slot, see [recipes](#operational-recipes). |
 | **No dependencies between pipelines (DAG)** | Pipelines are independent; there is no "run B after A succeeds". |
 | **Minimum interval 1s; cron at second precision** | — |
 
@@ -114,10 +114,11 @@ hook and delete support in the destination.
 
 | What | Detail |
 |---|---|
-| **No hot reload** | Config changes need a restart (a rollout in K8s). Running runs drain gracefully. |
+| **Hot reload only with database definitions** | With `definitions.source: database` (the console/API), edits reach every worker within `poll_interval`, and only the changed pipeline's run is drained. In file mode, changes still need a restart (a rollout in K8s). Settings in the worker file itself (engine, store, auth) always need a restart. |
 | **Changing a pipeline's key or source invalidates its checkpoint** | The checkpoint isn't tied to the config that produced it. If the **number** of `key_columns` changes, the run fails with a clear error. If you swap keys but keep the count (e.g. `[updated_at, id]` → `[created_at, id]`), or point the pipeline at a different table, the old values are reused and the run **resumes from a meaningless position**. Always [reset the checkpoint](#operational-recipes) after changing `table`, `key_columns` or `mode`. |
 | **Renaming a pipeline `id` starts from scratch** | State is keyed by `id`; the new id has no checkpoint or run history. |
-| **No admin API or UI** | Inspect and operate via the state tables (SQL), logs and metrics. |
+| **Global roles only** | The console and admin API have four global roles; there are no per-pipeline or per-connection permissions. Anyone with ADMIN can edit every definition. |
+| **No definition history** | Edits are audited (who, what, version), but previous versions of a definition are not kept for diff or rollback. Use `GET /export` in Git if you need history. |
 | **`ETL_*` env names / `etl_*` tables** | Kept from before the rename to `eztl`, for compatibility. |
 
 ## Observability
@@ -133,7 +134,9 @@ hook and delete support in the destination.
 | What | Detail |
 |---|---|
 | `where` is raw SQL | It's trusted operator configuration. Anyone who can edit the config can run SQL as the source user, so use a read-only database role. |
-| Secrets via environment variables | There's no direct secret-manager integration. Use K8s Secrets / External Secrets. Unset `${VARS}` fail startup. |
+| Secrets | Connection secrets managed through the API are envelope-encrypted (AES-256-GCM) with `ETL_CRYPTO_KEY`; losing that key makes them unrecoverable. Config-file secrets come from the environment or `VAR_FILE` files. There's no direct secret-manager integration (use K8s Secrets / External Secrets). |
+| Outbound requests from the admin API | "Test connection" and "Preview" make the admin API connect to the configured database/URL. Only ADMINs can do this, but network policy should limit where the admin pod may connect (server-side request forgery). |
+| Local tokens in browser storage | Local-account sessions are kept in `localStorage` (as in Easy NGINX Admin) so they survive reloads; the console's strict CSP is the mitigation. OIDC tokens stay in memory. |
 | Error snippets | REST errors include up to 512 bytes of the response body; DB errors include the driver message. |
 | Checkpoints hold key values in plain text | E.g. the last `updated_at`/`id`. Restrict access to the state schema. |
 

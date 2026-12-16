@@ -4,6 +4,8 @@ metadata:
   name: eztl-config
   namespace: eztl
 data:
+  # Shared by workers (`eztl`) and the admin API (`eztl admin`). Connections and
+  # pipelines live in the database and are managed in the console or via the API.
   config.yaml: |
     engine:
       # instance_id comes from POD_NAME (Downward API)
@@ -19,26 +21,51 @@ data:
       connection: state
       lease_ttl: 30s
 
+    definitions:
+      source: database          # hot-reloaded; no rollout needed for pipeline changes
+      poll_interval: 5s
+
     connections:
       state:
-        driver: postgres
+        type: postgres
         dsn: "${ETL_STATE_DSN}"
         max_open_conns: 4
         max_idle_conns: 2
+
+    admin:
+      http_addr: ":8090"
+      cors_origins: []          # console and API share an origin behind the Ingress
+
+    auth:
+      local_enabled: true
+      token_ttl: 8h
+      oidc_enabled: ${ETL_AUTH_OIDC_ENABLED:-false}
+      oidc_issuer: "${ETL_AUTH_OIDC_ISSUER:-}"
+      oidc_client_id: eztl-console
+
+  # Example definitions, loaded with:
+  #   kubectl -n eztl exec deploy/eztl-admin -- /eztl import -f /etc/eztl/definitions.yaml
+  # Secrets referenced here come from the eztl-admin-secrets Secret and are
+  # stored encrypted; afterwards manage everything in the console.
+  definitions.yaml: |
+    connections:
       app_db:
-        driver: postgres
+        type: postgres
+        description: OLTP read replica
         dsn: "${ETL_SOURCE_DSN}"
         max_open_conns: 4
         max_idle_conns: 1
         conn_max_lifetime: 15m
       warehouse:
-        driver: postgres
+        type: postgres
+        description: Analytics warehouse
         dsn: "${ETL_WAREHOUSE_DSN}"
         max_open_conns: 8
         max_idle_conns: 4
 
     pipelines:
       - id: orders-incremental
+        description: Orders to the warehouse (incremental, soft deletes)
         schedule: { cron: "*/5 * * * *", timezone: UTC }
         misfire_grace: 10m
         max_attempts: 3

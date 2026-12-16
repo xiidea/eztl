@@ -156,7 +156,7 @@ func TestUnknownKeysRejected(t *testing.T) {
 
 // secretsOnly supplies secrets; everything else must have a usable default.
 func secretsOnly(k string) (string, bool) {
-	if strings.HasSuffix(k, "_DSN") || strings.HasSuffix(k, "_TOKEN") || strings.HasSuffix(k, "_SALT") {
+	if strings.HasSuffix(k, "_DSN") || strings.HasSuffix(k, "_TOKEN") || strings.HasSuffix(k, "_SALT") || strings.HasSuffix(k, "_PASSWORD") {
 		return "placeholder-" + strings.ToLower(k), true
 	}
 	return "", false
@@ -186,5 +186,52 @@ func TestExampleConfigsParse(t *testing.T) {
 	}
 	if _, err := config.Parse([]byte(cm.Data["config.yaml"]), secretsOnly); err != nil {
 		t.Errorf("configmap.yaml: %v", err)
+	}
+
+	// Shipped definition files must parse and pass static validation.
+	demo, err := os.ReadFile("../../deploy/docker/demo-definitions.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	withPassword := func(k string) (string, bool) {
+		if k == "ETL_DB_PASSWORD" {
+			return "pw", true
+		}
+		return secretsOnly(k)
+	}
+	for name, data := range map[string]string{"demo-definitions.yaml": string(demo), "configmap definitions.yaml": cm.Data["definitions.yaml"]} {
+		defs, err := config.ParseDefinitions([]byte(data), withPassword)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		for n, c := range defs.Connections {
+			if err := c.Validate(); err != nil {
+				t.Errorf("%s connection %s: %v", name, n, err)
+			}
+		}
+		for _, p := range defs.Pipelines {
+			if err := p.Validate(); err != nil {
+				t.Errorf("%s pipeline %s: %v", name, p.ID, err)
+			}
+		}
+	}
+}
+
+func TestInterpolationFileFallback(t *testing.T) {
+	path := t.TempDir() + "/pw"
+	if err := os.WriteFile(path, []byte("s3cr3t\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := strings.Replace(valid, `dsn: "${STATE_DSN}"`, `dsn: "postgres://etl:${DB_PASSWORD}@db/etl"`, 1)
+	cfg, err := config.Parse([]byte(doc), env(map[string]string{"DB_PASSWORD_FILE": path}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Connections["state"].DSN; got != "postgres://etl:s3cr3t@db/etl" {
+		t.Fatalf("dsn %q", got)
+	}
+	if _, err := config.Parse([]byte(doc), env(map[string]string{"DB_PASSWORD_FILE": "/nonexistent"})); err == nil || !strings.Contains(err.Error(), "DB_PASSWORD") {
+		t.Fatalf("unreadable file must count as unset: %v", err)
 	}
 }

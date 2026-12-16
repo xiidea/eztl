@@ -38,9 +38,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   image:
-    name: Container image (ghcr.io, linux/amd64 + linux/arm64)
+    name: Container image ${{ matrix.image }} (linux/amd64 + linux/arm64)
     needs: ci
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - image: eztl
+            context: .
+            title: Easy ETL
+            description: Replica-safe, declarative ETL engine and admin API
+          - image: eztl-web
+            context: web
+            title: Easy ETL console
+            description: Web console for the Easy ETL admin API
     permissions:
       contents: read
       packages: write    # push to ghcr.io
@@ -57,29 +68,29 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
           # v1.2.3 -> 1.2.3, 1.2, 1 and latest (latest/major skipped for pre-releases and v0.x)
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
           labels: |
-            org.opencontainers.image.title=Easy ETL
-            org.opencontainers.image.description=Replica-safe, declarative ETL engine for Kubernetes and Docker
+            org.opencontainers.image.title=${{ matrix.title }}
+            org.opencontainers.image.description=${{ matrix.description }}
       - id: push
         uses: docker/build-push-action@v6
         with:
-          context: .
+          context: ${{ matrix.context }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ghcr.io/${{ github.repository }}
+          subject-name: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true

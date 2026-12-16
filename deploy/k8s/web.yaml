@@ -1,0 +1,58 @@
+# Console (static Angular app on unprivileged nginx). Runtime settings are
+# rendered into /config.js at start-up from these environment variables.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: eztl-web
+  namespace: eztl
+  labels: { app.kubernetes.io/name: eztl-web, app.kubernetes.io/part-of: eztl }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: { app.kubernetes.io/name: eztl-web }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: eztl-web, app.kubernetes.io/part-of: eztl }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: web
+          image: ghcr.io/xiidea/eztl-web:1.0.0
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: API_BASE, value: /api/v1 }            # same origin via the Ingress
+            - { name: OIDC_AUTHORITY, value: "" }           # e.g. https://sso.example.com/realms/eztl
+            - { name: OIDC_CLIENT_ID, value: eztl-console }
+          resources:
+            requests: { cpu: 20m, memory: 32Mi }
+            limits: { cpu: 200m, memory: 64Mi }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            # nginx renders config.js and its config at start, so the root fs stays writable;
+            # the process is unprivileged and has no capabilities.
+            readOnlyRootFilesystem: false
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: eztl-web
+  namespace: eztl
+  labels: { app.kubernetes.io/name: eztl-web }
+spec:
+  selector: { app.kubernetes.io/name: eztl-web }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
