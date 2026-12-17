@@ -5,6 +5,7 @@ Reads rows from a PostgreSQL or SQLite table (or view) in batches, using
 
 - [Options reference](#options-reference)
 - [Keyset mode (incremental)](#keyset-mode-incremental)
+  - [Date-only or low-precision change columns](#date-only-or-low-precision-change-columns)
 - [Soft deletes: syncing current state](#soft-deletes)
 - [Offset mode](#offset-mode)
 - [Joins and custom SQL: use a view](#joins-and-custom-sql-use-a-view)
@@ -48,6 +49,88 @@ Requirements:
 - **Index the key**: `CREATE INDEX ON orders (updated_at, id)`. Without it every batch is a sort over the table.
 - **`[id]` alone** captures inserts only (for append-only tables).
   **`[updated_at, id]`** captures inserts and updates, provided `updated_at` changes on every write.
+
+### Date-only or low-precision change columns
+
+Keyset sync assumes a row's key **moves forward** every time it changes. A
+`DATE` column (or a timestamp truncated to whole seconds or minutes) breaks
+that assumption: every write within the same day keeps the same value, so the
+row's key doesn't move.
+
+1. A run at 10:00 loads `(2026-12-17, 1)` … `(2026-12-17, 500)` and checkpoints `(2026-12-17, 500)`.
+2. At 14:00 row 42 is updated or soft-deleted. Its key is still `(2026-12-17, 42)`.
+3. `(2026-12-17, 42) > (2026-12-17, 500)` is false, so the change is **never synced**,
+   unless the row happens to be touched again on a later day.
+
+New rows with an `id` below the checkpoint are lost in the same way. Nothing
+fails and nothing is logged.
+
+The rule: **only read a change-column value once it can no longer be assigned
+to new writes.** With a lag (`where`) of at least the column's granularity plus
+your longest write transaction, every value the cursor passes is final. The
+`2 minutes` lag in the [soft-delete pattern](#2-add-a-lag-for-late-committing-transactions)
+already covers second-precision timestamps. For a `DATE` column, pick one of
+these, best first.
+
+**1. Use a real timestamp (recommended).** Convert the column to `timestamptz`.
+If you can't change the application's column, add a separate one maintained
+by a trigger and key on it:
+
+```sql
+ALTER TABLE public.orders ADD COLUMN etl_updated_at timestamptz NOT NULL DEFAULT clock_timestamp();
+
+CREATE OR REPLACE FUNCTION touch_etl_updated_at() RETURNS trigger AS $$
+BEGIN
+  NEW.etl_updated_at := clock_timestamp();
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+
+CREATE TRIGGER orders_touch_etl_updated_at
+  BEFORE INSERT OR UPDATE ON public.orders
+  FOR EACH ROW EXECUTE FUNCTION touch_etl_updated_at();
+
+CREATE INDEX ON public.orders (etl_updated_at, id);
+```
+
+```yaml
+key_columns: [etl_updated_at, id]
+where: "etl_updated_at < now() - interval '2 minutes'"
+```
+
+**2. Sync only finished days.** Once a day is over, no write can get that date
+any more, so the cursor never passes a value that will be reused:
+
+```yaml
+schedule: { cron: "15 0 * * *", timezone: UTC }   # daily, just after midnight
+source:
+  key_columns: [updated_at, id]
+  where: "updated_at < (now() - interval '15 minutes')::date"
+```
+
+The 15-minute lag covers a transaction that set the date just before midnight
+but committed after it. The destination is up to a day behind. This assumes the
+application assigns dates in the same timezone as the database's `now()`; if
+not, widen the lag by the offset.
+
+**3. Re-read recent days on every run.** For intraday freshness without a schema
+change, drop the cross-run cursor and rescan a window that covers every date
+still receiving writes:
+
+```yaml
+source:
+  key_columns: [id]
+  cursor_scope: run                          # start from scratch every run
+  where: "updated_at >= current_date - 1"    # today and yesterday
+destination:
+  conflict_keys: [order_id]
+  version_column: source_updated_at
+```
+
+Reloading rows is safe: upserts are idempotent, and `version_column` lets
+newer-**or-equal** versions win, so a second update on the same day still
+overwrites the first. The cost is reading the whole window on every run. That's
+fine for small daily volumes, but expensive for large tables or frequent
+schedules.
 
 ## Soft deletes
 

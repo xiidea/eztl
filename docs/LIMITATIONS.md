@@ -40,6 +40,7 @@ Easy ETL uses **query-based** incremental extraction (keyset polling on
 | **Intermediate states** | Polling sees the latest version only (A→B→C syncs as C) | Fine for current-state sync; use log-based CDC for history/audit |
 | **Rows committed late** | `updated_at` is set before commit; a run can pass it first | `where: "updated_at < now() - interval '…'"` lag |
 | **Updates without an `updated_at` bump** | The cursor only moves on key change | Trigger that sets `updated_at` on every write |
+| **Same-day changes when `updated_at` is a `DATE`** (or truncated to seconds/minutes) | Writes after the cursor passes a value reuse it, so the row's key doesn't move | Real timestamp column, sync only finished days, or rescan a recent window ([details](sources/rdbms.md#date-only-or-low-precision-change-columns)) |
 | **REST: anything incremental** | REST positions only apply within one run; parameters can't reference the last checkpoint | Every run is a full pass; upserts keep it idempotent |
 
 Log-based CDC (PostgreSQL logical replication) isn't implemented. It would fit
