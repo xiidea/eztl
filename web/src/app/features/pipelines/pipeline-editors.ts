@@ -696,6 +696,21 @@ export class TransformEditor {
           addLabel="Add column"
         />
       </div>
+      <div class="sm:col-span-3">
+        <p class="label">Static values (destination column ← value written on every row)</p>
+        <app-map-editor
+          [target]="t"
+          key="values"
+          keyLabel="column"
+          valueLabel="value, e.g. STUDENT"
+          arrow="←"
+          addLabel="Add static value"
+        />
+        <p class="hint">
+          For values the source doesn't carry, such as a tenant id or user type. Static columns can
+          be conflict keys.
+        </p>
+      </div>
       @if (attributes(); as a) {
         <div class="sm:col-span-3">
           <p class="label">Attributes (attribute name ← record field)</p>

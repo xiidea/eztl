@@ -172,6 +172,7 @@ export function splitList(text: string): string[] {
 const TABLE_KEYS = [
   'table',
   'columns',
+  'values',
   'mode',
   'conflict_keys',
   'update_columns',

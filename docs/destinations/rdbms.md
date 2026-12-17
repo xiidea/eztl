@@ -5,6 +5,7 @@ Writes records to PostgreSQL or SQLite tables with chunked multi-row
 
 - [Options reference](#options-reference)
 - [Write modes and replays](#write-modes-and-replays)
+- [Static values](#static-values)
 - [Several tables in one transaction](#several-tables-in-one-transaction)
 - [Key/value attribute tables](#keyvalue-attribute-tables)
 - [Limitations](#limitations)
@@ -27,6 +28,7 @@ Per table (at the top level for one table, or in each `tables` entry):
 |---|---|---|---|
 | `table` | identifier | **required** | `table` or `schema.table`. The table must exist. |
 | `columns` | map | **required** | `destination column: record field`. Missing fields load `NULL`. |
+| `values` | map | — | `destination column: static value` written on every row, e.g. a tenant id. See [static values](#static-values). |
 | `mode` | `upsert` \| `insert_ignore` \| `insert` | `upsert` | See [write modes](#write-modes-and-replays). |
 | `conflict_keys` | list | required for `upsert` / `insert_ignore` | Destination columns backed by a UNIQUE or PRIMARY KEY constraint. |
 | `update_columns` | list | all mapped non-key columns | Columns an upsert overwrites. |
@@ -48,6 +50,33 @@ therefore be idempotent.
 
 Within one batch, rows with the same conflict key are collapsed and the last
 occurrence wins (PostgreSQL refuses to update the same row twice in one statement).
+
+## Static values
+
+`values` writes the same value into a column on every row, for data the source
+doesn't carry:
+
+```yaml
+destination:
+  type: rdbms
+  connection: warehouse
+  table: identity.user_entity
+  columns: { id: id, username: username }
+  values:
+    user_type: STUDENT
+    tenant_id: MyTenantId
+  conflict_keys: [id, tenant_id]
+```
+
+- A value is a single string, number, boolean or `null`, not a map or list.
+  The database converts it to the column type, so `priority: "3"` fills an
+  integer column.
+- A column is either mapped in `columns` or set in `values`, not both.
+- Static columns can be conflict keys. In the example, the same source `id`
+  loaded for two tenants (two pipelines, each with its own `tenant_id`) gives
+  two rows instead of one overwriting the other.
+- For a value that differs per environment, use `${VAR}` in a YAML config file.
+  Definitions stored in the database hold the literal value.
 
 ## Several tables in one transaction
 
@@ -84,19 +113,25 @@ attribute table:
 
 ```sql
 CREATE TABLE identity.user_entity (
-  username          text PRIMARY KEY,
+  id                bigint NOT NULL,
+  tenant_id         text   NOT NULL,
+  username          text,
   email             text,
   first_name        text,
   last_name         text,
-  source_updated_at timestamptz
+  user_type         text,
+  source_updated_at timestamptz,
+  PRIMARY KEY (id, tenant_id)
 );
 
 CREATE TABLE identity.user_attribute (
-  username          text NOT NULL REFERENCES identity.user_entity (username),
-  name              text NOT NULL,
+  user_id           bigint NOT NULL,
+  tenant_id         text   NOT NULL,
+  name              text   NOT NULL,
   value             text,
   source_updated_at timestamptz,
-  PRIMARY KEY (username, name)
+  PRIMARY KEY (user_id, tenant_id, name),
+  FOREIGN KEY (user_id, tenant_id) REFERENCES identity.user_entity (id, tenant_id)
 );
 ```
 
@@ -107,18 +142,24 @@ destination:
   tables:
     - table: identity.user_entity
       columns:
+        id: id
         username: username
         email: email
         first_name: first_name
         last_name: last_name
         source_updated_at: updated_at
-      conflict_keys: [username]
+      values:                     # static, same on every row
+        tenant_id: MyTenantId
+        user_type: STUDENT
+      conflict_keys: [id, tenant_id]
       version_column: source_updated_at
 
     - table: identity.user_attribute
       columns:                    # copied onto every attribute row
-        username: username
+        user_id: id
         source_updated_at: updated_at
+      values:
+        tenant_id: MyTenantId
       attributes:
         fields:                   # attribute name: record field
           dept: department
@@ -127,18 +168,24 @@ destination:
         # name_column: name       # defaults
         # value_column: value
         # nulls: keep
-      conflict_keys: [username, name]
+      conflict_keys: [user_id, tenant_id, name]
       version_column: source_updated_at
 ```
 
-The source row `{username: alice, email: …, department: Ops, status: active, pin: 1234}`
-becomes one `user_entity` row and three `user_attribute` rows:
+The entity key is composite, `(id, tenant_id)`: `id` comes from the record and
+`tenant_id` is a static value. The attribute table repeats both columns, so its
+foreign key and its conflict key `(user_id, tenant_id, name)` line up with the
+entity table.
 
-| username | name | value |
-|---|---|---|
-| alice | dept | Ops |
-| alice | emp_pin | 1234 |
-| alice | job_status | active |
+The source row `{id: 7, username: alice, …, department: Ops, status: active, pin: 1234}`
+becomes one `user_entity` row (`7, MyTenantId, alice, …, STUDENT`) and three
+`user_attribute` rows:
+
+| user_id | tenant_id | name | value |
+|---|---|---|---|
+| 7 | MyTenantId | dept | Ops |
+| 7 | MyTenantId | emp_pin | 1234 |
+| 7 | MyTenantId | job_status | active |
 
 `attributes` options:
 
@@ -166,14 +213,15 @@ becomes one `user_entity` row and three `user_attribute` rows:
   `DELETE FROM identity.user_attribute WHERE name = 'old_attr'`.
 - **One value per attribute.** The conflict key `(entity, name)` keeps one row
   per attribute; multi-valued attributes aren't supported.
-- **Use the same natural key in both tables.** The entity key (here `username`,
-  or the source's id) must come from the record. Ids generated by the
-  destination (e.g. a `uuid DEFAULT gen_random_uuid()` primary key referenced by
-  the attribute table) can't be looked up during the load.
+- **Use the same key in both tables.** The entity key may be composite and
+  built from record fields and static `values` (here `id` + `tenant_id`). Ids
+  generated by the destination (e.g. a `uuid DEFAULT gen_random_uuid()` primary
+  key referenced by the attribute table) can't be looked up during the load.
 - **Several sources, one attribute table.** Give each source its own pipeline
   listing its own `fields`. If two sources may send the same attribute name,
-  either add a `source` column to the table and to `conflict_keys` (each source
-  keeps its own value), or let `version_column` keep the newest value.
+  either add a `source` column set by `values` (e.g. `values: { source: hr }`)
+  and include it in `conflict_keys`, so each source keeps its own value, or let
+  `version_column` keep the newest value.
 - **Row count multiplies.** 1,000 records with 20 attributes write 20,000
   attribute rows per batch. Lower `batch.size` if transactions get long.
 - **Incremental syncs need a moving key.** An attribute change is only picked

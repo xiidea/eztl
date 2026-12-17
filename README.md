@@ -169,7 +169,7 @@ See [`configs/example.yaml`](configs/example.yaml) for every option with comment
 | `retry` | per-operation backoff (`max_attempts`, `initial_backoff`, `max_backoff`, `multiplier`, `max_retry_after`) |
 | `source` | `type: rdbms` ([reference](docs/sources/rdbms.md)) or `type: rest` ([reference](docs/sources/rest.md)) |
 | `transforms[]` | `select`, `rename`, `filter`, `cast`, `mask` |
-| `destination` | `type: rdbms` ([reference](docs/destinations/rdbms.md)): `table`, `columns` {column: field}, `mode: upsert|insert_ignore|insert`, `conflict_keys`, `update_columns`, `version_column`, `run_key_column`, `chunk_size`, `statement_timeout`, `rate_limit`; `tables` to write several tables in one transaction; `attributes` for key/value rows |
+| `destination` | `type: rdbms` ([reference](docs/destinations/rdbms.md)): `table`, `columns` {column: field}, `mode: upsert|insert_ignore|insert`, `conflict_keys`, `update_columns`, `version_column`, `run_key_column`, `values` (static columns), `chunk_size`, `statement_timeout`, `rate_limit`; `tables` to write several tables in one transaction; `attributes` for key/value rows |
 
 ## CI and releases
 

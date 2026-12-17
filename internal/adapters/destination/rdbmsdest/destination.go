@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -42,10 +43,13 @@ type Config struct {
 type TableConfig struct {
 	Table string `yaml:"table"`
 	// Columns maps destination column -> record field. Missing fields load NULL.
-	Columns       map[string]string `yaml:"columns"`
-	Mode          string            `yaml:"mode"`           // upsert (default) | insert_ignore | insert
-	ConflictKeys  []string          `yaml:"conflict_keys"`  // destination columns with a unique constraint
-	UpdateColumns []string          `yaml:"update_columns"` // default: all mapped non-key columns
+	Columns map[string]string `yaml:"columns"`
+	// Values maps destination column -> static value written on every row
+	// (e.g. a tenant id or a type). Values may be conflict keys.
+	Values        map[string]any `yaml:"values"`
+	Mode          string         `yaml:"mode"`           // upsert (default) | insert_ignore | insert
+	ConflictKeys  []string       `yaml:"conflict_keys"`  // destination columns with a unique constraint
+	UpdateColumns []string       `yaml:"update_columns"` // default: all mapped non-key columns
 	// VersionColumn makes upserts monotonic (only newer-or-equal versions win),
 	// which keeps replays and parallel/out-of-order loads safe.
 	VersionColumn string `yaml:"version_column"`
@@ -102,12 +106,14 @@ type Destination struct {
 
 // binding says where a destination column's value comes from.
 type binding struct {
-	kind  int    // bindField | bindRunKey | bindAttrName | bindAttrValue
+	kind  int    // bindField | bindConst | bindRunKey | bindAttrName | bindAttrValue
 	field string // record field for bindField
+	value any    // static value for bindConst
 }
 
 const (
 	bindField = iota
+	bindConst
 	bindRunKey
 	bindAttrName
 	bindAttrValue
@@ -205,7 +211,7 @@ func (dst *Destination) init() error {
 // empty reports whether no single-table option is set (empty maps and lists
 // count as unset, as the console sends them).
 func (c TableConfig) empty() bool {
-	return c.Table == "" && len(c.Columns) == 0 && c.Mode == "" && len(c.ConflictKeys) == 0 &&
+	return c.Table == "" && len(c.Columns) == 0 && len(c.Values) == 0 && c.Mode == "" && len(c.ConflictKeys) == 0 &&
 		len(c.UpdateColumns) == 0 && c.VersionColumn == "" && c.RunKeyColumn == "" && c.Attributes == nil
 }
 
@@ -235,11 +241,24 @@ func newTarget(c TableConfig, chunkSize int, d sqldb.Dialect) (*target, error) {
 	for _, col := range t.columns {
 		t.binds = append(t.binds, binding{kind: bindField, field: c.Columns[col]})
 	}
+	for _, col := range slices.Sorted(maps.Keys(c.Values)) {
+		if !isCol(col) {
+			errs = append(errs, fmt.Errorf("invalid column %q in values", col))
+		} else if _, dup := c.Columns[col]; dup {
+			errs = append(errs, fmt.Errorf("column %q is both mapped in columns and set in values", col))
+		}
+		v, err := constValue(c.Values[col])
+		if err != nil {
+			errs = append(errs, fmt.Errorf("values.%s: %w", col, err))
+		}
+		t.columns = append(t.columns, col)
+		t.binds = append(t.binds, binding{kind: bindConst, value: v})
+	}
 	extra := func(name, what string, kind int) {
 		if !isCol(name) {
 			errs = append(errs, fmt.Errorf("invalid %s %q", what, name))
 		} else if slices.Contains(t.columns, name) {
-			errs = append(errs, fmt.Errorf("%s %q is also mapped in columns", what, name))
+			errs = append(errs, fmt.Errorf("%s %q is also mapped in columns or values", what, name))
 		}
 		t.columns = append(t.columns, name)
 		t.binds = append(t.binds, binding{kind: kind})
@@ -431,6 +450,8 @@ func (t *target) rows(wb domain.WriteBatch) ([][]any, error) {
 		base := make([]any, len(t.columns))
 		for i, b := range t.binds {
 			switch b.kind {
+			case bindConst:
+				base[i] = b.value
 			case bindRunKey:
 				base[i] = wb.RunKey
 			case bindField:
@@ -470,6 +491,16 @@ func (t *target) rows(wb domain.WriteBatch) ([][]any, error) {
 		}
 	}
 	return out, nil
+}
+
+// constValue validates a static column value: a scalar (string, number,
+// bool, time) or null.
+func constValue(v any) (any, error) {
+	switch v.(type) {
+	case map[string]any, []any:
+		return nil, errors.New("must be a single value (string, number, bool or null), not a map or list")
+	}
+	return dbValue(v)
 }
 
 // attrValue renders an attribute value as text (the value column is a single

@@ -320,3 +320,92 @@ func TestMultiTableConfigValidation(t *testing.T) {
 		t.Fatalf("empty single-table options: %v", err)
 	}
 }
+
+// Static values fill columns the record doesn't carry, and can be part of
+// composite keys shared by an entity table and its attribute table.
+func TestStaticValuesAndCompositeKeys(t *testing.T) {
+	db, _, err := sqldb.Open("sqlite", testutil.SQLiteDSN(t)+"&_pragma=foreign_keys(1)", sqldb.PoolConfig{MaxOpenConns: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	testutil.Exec(t, db,
+		`CREATE TABLE user_entity (id INTEGER NOT NULL, tenant_id TEXT NOT NULL, username TEXT, user_type TEXT,
+			priority INTEGER, PRIMARY KEY (id, tenant_id))`,
+		`CREATE TABLE user_attribute (user_id INTEGER NOT NULL, tenant_id TEXT NOT NULL, name TEXT NOT NULL, value TEXT,
+			PRIMARY KEY (user_id, tenant_id, name),
+			FOREIGN KEY (user_id, tenant_id) REFERENCES user_entity (id, tenant_id))`)
+	bc := ports.BuildContext{Connections: testutil.Conns{"dw": {Name: "dw", Dialect: "sqlite", DB: db}}}
+	newTenant := func(tenant string) ports.Destination {
+		d, err := rdbmsdest.New(bc, map[string]any{
+			"connection": "dw",
+			"tables": []any{
+				map[string]any{
+					"table":         "user_entity",
+					"columns":       map[string]any{"id": "id", "username": "username"},
+					"values":        map[string]any{"tenant_id": tenant, "user_type": "STUDENT", "priority": 3},
+					"conflict_keys": []any{"id", "tenant_id"},
+				},
+				map[string]any{
+					"table":         "user_attribute",
+					"columns":       map[string]any{"user_id": "id"},
+					"values":        map[string]any{"tenant_id": tenant},
+					"attributes":    map[string]any{"fields": []any{"dept"}},
+					"conflict_keys": []any{"user_id", "tenant_id", "name"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	// The same source ids in two tenants don't collide.
+	write(t, newTenant("MyTenantId"), domain.Record{"id": int64(1), "username": "alice", "dept": "Ops"})
+	write(t, newTenant("OtherTenant"), domain.Record{"id": int64(1), "username": "alice2", "dept": "IT"})
+	write(t, newTenant("MyTenantId"), domain.Record{"id": int64(1), "username": "alice", "dept": "HR"})
+
+	var userType, username string
+	var priority int
+	if err := db.QueryRow(`SELECT user_type, username, priority FROM user_entity WHERE id = 1 AND tenant_id = 'MyTenantId'`).
+		Scan(&userType, &username, &priority); err != nil {
+		t.Fatal(err)
+	}
+	if userType != "STUDENT" || username != "alice" || priority != 3 {
+		t.Fatalf("user_type=%q username=%q priority=%d", userType, username, priority)
+	}
+	if n := testutil.CountRows(t, db, "user_entity"); n != 2 {
+		t.Fatalf("entities=%d", n)
+	}
+	var dept string
+	_ = db.QueryRow(`SELECT value FROM user_attribute WHERE user_id = 1 AND tenant_id = 'MyTenantId' AND name = 'dept'`).Scan(&dept)
+	if dept != "HR" {
+		t.Fatalf("dept=%q", dept)
+	}
+	if n := testutil.CountRows(t, db, "user_attribute"); n != 2 {
+		t.Fatalf("attributes=%d", n)
+	}
+}
+
+func TestStaticValuesValidation(t *testing.T) {
+	_, bc := setup(t)
+	base := func(values map[string]any) map[string]any {
+		return map[string]any{"connection": "dw", "table": "dst", "conflict_keys": []any{"order_id"},
+			"columns": map[string]any{"order_id": "id"}, "values": values}
+	}
+	bad := map[string]map[string]any{
+		"also mapped":   base(map[string]any{"order_id": 1}),
+		"bad column":    base(map[string]any{"a;b": 1}),
+		"list value":    base(map[string]any{"meta": []any{1, 2}}),
+		"map value":     base(map[string]any{"meta": map[string]any{"a": 1}}),
+		"run key clash": {"connection": "dw", "table": "dst", "conflict_keys": []any{"order_id"}, "columns": map[string]any{"order_id": "id"}, "values": map[string]any{"etl_run": "x"}, "run_key_column": "etl_run"},
+	}
+	for name, raw := range bad {
+		if _, err := rdbmsdest.New(bc, raw); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+	if _, err := rdbmsdest.New(bc, base(map[string]any{"meta": "static", "version": nil})); err != nil {
+		t.Fatalf("valid values: %v", err)
+	}
+}

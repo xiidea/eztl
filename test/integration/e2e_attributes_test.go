@@ -41,17 +41,20 @@ pipelines:
       tables:
         - table: "${SCHEMA}.user_entity"
           columns: { username: username, email: email, first_name: first_name, last_name: last_name, source_updated_at: updated_at }
-          conflict_keys: [username]
+          values: { tenant_id: MyTenantId, user_type: STUDENT, priority: 3 }
+          conflict_keys: [username, tenant_id]
           version_column: source_updated_at
         - table: "${SCHEMA}.user_attribute"
           columns: { username: username, source_updated_at: updated_at }
+          values: { tenant_id: MyTenantId }
           attributes:
             fields: { dept: department, job_status: job_status, emp_pin: pin }
-          conflict_keys: [username, name]
+          conflict_keys: [username, tenant_id, name]
           version_column: source_updated_at
 `
 
-// One source row fans out to an entity table and a key/value attribute table
+// One source row fans out (with static tenant and type values, and a
+// composite tenant key) to an entity table and a key/value attribute table
 // (with a foreign key between them) in one transaction, across two replicas
 // with parallel loads. Cleared attributes become NULL values.
 func TestE2E_Postgres_EntityAttributes(t *testing.T) {
@@ -63,10 +66,11 @@ func TestE2E_Postgres_EntityAttributes(t *testing.T) {
 		`CREATE SCHEMA `+schema,
 		`CREATE TABLE `+schema+`.employees (id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, email TEXT,
 		   first_name TEXT, last_name TEXT, department TEXT, job_status TEXT, pin INTEGER, updated_at TIMESTAMPTZ NOT NULL)`,
-		`CREATE TABLE `+schema+`.user_entity (username TEXT PRIMARY KEY, email TEXT, first_name TEXT, last_name TEXT,
-		   source_updated_at TIMESTAMPTZ)`,
-		`CREATE TABLE `+schema+`.user_attribute (username TEXT NOT NULL REFERENCES `+schema+`.user_entity(username),
-		   name TEXT NOT NULL, value TEXT, source_updated_at TIMESTAMPTZ, PRIMARY KEY (username, name))`,
+		`CREATE TABLE `+schema+`.user_entity (username TEXT NOT NULL, tenant_id TEXT NOT NULL, email TEXT, first_name TEXT,
+		   last_name TEXT, user_type TEXT NOT NULL, priority INTEGER, source_updated_at TIMESTAMPTZ, PRIMARY KEY (username, tenant_id))`,
+		`CREATE TABLE `+schema+`.user_attribute (username TEXT NOT NULL, tenant_id TEXT NOT NULL,
+		   name TEXT NOT NULL, value TEXT, source_updated_at TIMESTAMPTZ, PRIMARY KEY (username, tenant_id, name),
+		   FOREIGN KEY (username, tenant_id) REFERENCES `+schema+`.user_entity (username, tenant_id))`,
 		`INSERT INTO `+schema+`.employees (username, email, first_name, last_name, department, job_status, pin, updated_at)
 		   SELECT 'user'||g, 'user'||g||'@x.io', 'First'||g, 'Last'||g, (ARRAY['Ops','IT','HR'])[1 + g % 3],
 		          'active', 1000 + g, TIMESTAMPTZ '2026-01-01' + g * interval '1 millisecond'
@@ -92,8 +96,8 @@ func TestE2E_Postgres_EntityAttributes(t *testing.T) {
 	})
 	r.stop(t)
 
-	if n, _ := count(db, `SELECT COUNT(*) FROM `+schema+`.user_entity`); n != 1000 {
-		t.Fatalf("entities = %d", n)
+	if n, _ := count(db, `SELECT COUNT(*) FROM `+schema+`.user_entity WHERE tenant_id = 'MyTenantId' AND user_type = 'STUDENT' AND priority = 3`); n != 1000 {
+		t.Fatalf("entities with static values = %d", n)
 	}
 	if n, _ := count(db, `SELECT COUNT(*) FROM `+schema+`.user_attribute WHERE name = 'job_status' AND value = 'left'`); n != 50 {
 		t.Fatalf("job_status=left rows = %d", n)
