@@ -167,3 +167,33 @@ export function splitList(text: string): string[] {
     .map((s) => s.trim())
     .filter(Boolean);
 }
+
+/** Per-table keys of an rdbms destination; everything else is shared by all tables. */
+const TABLE_KEYS = [
+  'table',
+  'columns',
+  'mode',
+  'conflict_keys',
+  'update_columns',
+  'version_column',
+  'run_key_column',
+  'attributes',
+];
+
+/** Moves a single-table destination into `tables[0]` (in place). */
+export function toMultiTable(d: Doc): void {
+  if (Array.isArray(d['tables'])) return;
+  const first: Doc = {};
+  for (const k of TABLE_KEYS) {
+    if (k in d) first[k] = d[k];
+    delete d[k];
+  }
+  d['tables'] = [first];
+}
+
+/** Makes `tables[0]` the single table (in place); further tables are dropped. */
+export function toSingleTable(d: Doc): void {
+  if (!Array.isArray(d['tables'])) return;
+  Object.assign(d, d['tables'][0] ?? {});
+  delete d['tables'];
+}

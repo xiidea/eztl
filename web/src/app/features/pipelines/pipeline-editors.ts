@@ -15,6 +15,8 @@ import {
   rowsOf,
   scalar,
   splitList,
+  toMultiTable,
+  toSingleTable,
 } from './pipeline-model';
 
 /** Edits `target[key]` (an object) as ordered key/value rows. */
@@ -644,54 +646,49 @@ export class TransformEditor {
   }
 }
 
-/** Destination settings for the rdbms destination. */
+/** One destination table: column mapping, write mode, keys, and optional key/value attributes. */
 @Component({
-  selector: 'app-destination-editor',
+  selector: 'app-table-editor',
   imports: [FormsModule, MapEditor],
   template: `
-    @let d = dst();
+    @let t = table();
     <div class="grid gap-4 sm:grid-cols-3">
-      <div>
-        <label class="label" for="d-conn">Connection</label>
-        <select
-          class="input"
-          id="d-conn"
-          [(ngModel)]="d['connection']"
-          [ngModelOptions]="{ standalone: true }"
-        >
-          <option value="">— choose —</option>
-          @for (c of sql(); track c.name) {
-            <option [value]="c.name">{{ c.name }} ({{ c.type }})</option>
-          }
-        </select>
-      </div>
-      <div>
-        <label class="label" for="d-table">Table</label
-        ><input
+      <label class="block">
+        <span class="label">Table</span>
+        <input
           class="input font-mono"
-          id="d-table"
-          [(ngModel)]="d['table']"
+          [(ngModel)]="t['table']"
           [ngModelOptions]="{ standalone: true }"
-          placeholder="analytics.orders"
+          [placeholder]="attributes() ? 'identity.user_attribute' : 'analytics.orders'"
         />
-      </div>
-      <div>
-        <label class="label" for="d-mode">Write mode</label>
+      </label>
+      <label class="block">
+        <span class="label">Write mode</span>
         <select
           class="input"
-          id="d-mode"
-          [(ngModel)]="d['mode']"
+          [ngModel]="t['mode'] ?? 'upsert'"
+          (ngModelChange)="t['mode'] = $event"
           [ngModelOptions]="{ standalone: true }"
         >
           <option value="upsert">upsert (recommended)</option>
           <option value="insert_ignore">insert, ignore existing</option>
           <option value="insert">insert (not replay-safe)</option>
         </select>
-      </div>
+      </label>
+      <label class="flex items-end gap-2 pb-2">
+        <input type="checkbox" [checked]="!!attributes()" (change)="toggleAttributes($event)" />
+        <span>Key/value attributes (one row per attribute)</span>
+      </label>
       <div class="sm:col-span-3">
-        <p class="label">Column mapping (destination column ← record field)</p>
+        <p class="label">
+          @if (attributes()) {
+            Columns copied onto every attribute row (destination column ← record field)
+          } @else {
+            Column mapping (destination column ← record field)
+          }
+        </p>
         <app-map-editor
-          [target]="d"
+          [target]="t"
           key="columns"
           keyLabel="column"
           valueLabel="field"
@@ -699,49 +696,199 @@ export class TransformEditor {
           addLabel="Add column"
         />
       </div>
-      <div>
-        <label class="label" for="d-keys">Conflict keys</label>
+      @if (attributes(); as a) {
+        <div class="sm:col-span-3">
+          <p class="label">Attributes (attribute name ← record field)</p>
+          <app-map-editor
+            [target]="a"
+            key="fields"
+            keyLabel="attribute name"
+            valueLabel="field"
+            arrow="←"
+            addLabel="Add attribute"
+          />
+        </div>
+        <label class="block">
+          <span class="label">Name column</span>
+          <input
+            class="input font-mono"
+            [(ngModel)]="a['name_column']"
+            [ngModelOptions]="{ standalone: true }"
+            placeholder="name"
+          />
+        </label>
+        <label class="block">
+          <span class="label">Value column</span>
+          <input
+            class="input font-mono"
+            [(ngModel)]="a['value_column']"
+            [ngModelOptions]="{ standalone: true }"
+            placeholder="value"
+          />
+        </label>
+        <label class="block">
+          <span class="label">Null values</span>
+          <select class="input" [(ngModel)]="a['nulls']" [ngModelOptions]="{ standalone: true }">
+            <option [ngValue]="undefined">write NULL (clears the attribute)</option>
+            <option value="skip">skip (keep the previous value)</option>
+          </select>
+        </label>
+      }
+      <label class="block">
+        <span class="label">Conflict keys</span>
         <input
           class="input font-mono"
-          id="d-keys"
-          [value]="list(d['conflict_keys'])"
-          (change)="d['conflict_keys'] = split($event)"
-          placeholder="order_id"
+          [value]="list(t['conflict_keys'])"
+          (change)="t['conflict_keys'] = split($event)"
+          [placeholder]="attributes() ? 'username, name' : 'order_id'"
         />
-        <p class="hint">Destination columns with a unique constraint.</p>
-      </div>
-      <div>
-        <label class="label" for="d-ver">Version column</label>
+        <span class="hint block">
+          Destination columns with a unique constraint{{
+            attributes() ? ', including the name column' : ''
+          }}.
+        </span>
+      </label>
+      <label class="block">
+        <span class="label">Version column</span>
         <input
           class="input font-mono"
-          id="d-ver"
-          [(ngModel)]="d['version_column']"
+          [(ngModel)]="t['version_column']"
           [ngModelOptions]="{ standalone: true }"
           placeholder="source_updated_at"
         />
-        <p class="hint">Older versions never overwrite newer rows.</p>
-      </div>
-      <div>
-        <label class="label" for="d-rk">Run key column</label
-        ><input
+        <span class="hint block">Older versions never overwrite newer rows.</span>
+      </label>
+      <label class="block">
+        <span class="label">Run key column</span>
+        <input
           class="input font-mono"
-          id="d-rk"
-          [(ngModel)]="d['run_key_column']"
+          [(ngModel)]="t['run_key_column']"
           [ngModelOptions]="{ standalone: true }"
           placeholder="etl_run_key (optional)"
         />
-      </div>
+      </label>
     </div>
+  `,
+})
+export class TableEditor {
+  readonly table = input.required<Doc>();
+  readonly list = list;
+  /** Bumped when the attributes block is added or removed (the table is a plain object). */
+  private readonly refresh = signal(0);
+
+  /** The attributes block, with a list of fields normalised to a name ← field map. */
+  readonly attributes = computed<Doc | undefined>(() => {
+    this.refresh();
+    const a = this.table()['attributes'];
+    if (a && Array.isArray(a['fields'])) {
+      a['fields'] = Object.fromEntries(a['fields'].map((f: string) => [f, f]));
+    }
+    return a;
+  });
+
+  split(e: Event): string[] {
+    return splitList((e.target as HTMLInputElement).value);
+  }
+
+  toggleAttributes(e: Event): void {
+    const t = this.table();
+    if ((e.target as HTMLInputElement).checked) {
+      t['attributes'] = { fields: {} };
+      const keys: string[] = t['conflict_keys'] ?? [];
+      if (!keys.includes('name')) t['conflict_keys'] = [...keys, 'name'];
+    } else {
+      delete t['attributes'];
+    }
+    this.refresh.update((n) => n + 1);
+  }
+}
+
+/** Destination settings for the rdbms destination: one table, or several in one transaction. */
+@Component({
+  selector: 'app-destination-editor',
+  imports: [FormsModule, TableEditor],
+  template: `
+    @let d = dst();
+    <div class="grid gap-4 sm:grid-cols-3">
+      <label class="block">
+        <span class="label">Connection</span>
+        <select class="input" [(ngModel)]="d['connection']" [ngModelOptions]="{ standalone: true }">
+          <option value="">— choose —</option>
+          @for (c of sql(); track c.name) {
+            <option [value]="c.name">{{ c.name }} ({{ c.type }})</option>
+          }
+        </select>
+      </label>
+      <label class="block sm:col-span-2">
+        <span class="label">Tables</span>
+        <select
+          class="input"
+          [ngModel]="multi()"
+          (ngModelChange)="setMulti($event)"
+          [ngModelOptions]="{ standalone: true }"
+        >
+          <option [ngValue]="false">one table</option>
+          <option [ngValue]="true">
+            several tables, one transaction (e.g. entity + attributes)
+          </option>
+        </select>
+      </label>
+    </div>
+    @if (multi()) {
+      <p class="hint mt-3">
+        Every batch is written to each table in this order, in one transaction. List parent tables
+        first so foreign keys are satisfied.
+      </p>
+      @for (t of tables(); track $index) {
+        <div class="mt-4 rounded-lg border border-line p-4">
+          <div class="mb-3 flex items-center gap-2">
+            <h3 class="font-medium">Table {{ $index + 1 }}</h3>
+            <span class="flex-1"></span>
+            <button class="btn btn-sm" type="button" [disabled]="$first" (click)="move($index, -1)">
+              Up
+            </button>
+            <button class="btn btn-sm" type="button" [disabled]="$last" (click)="move($index, 1)">
+              Down
+            </button>
+            <button class="btn btn-sm" type="button" (click)="remove($index)">Remove</button>
+          </div>
+          <app-table-editor [table]="t" />
+        </div>
+      }
+      <button class="btn btn-sm mt-4" type="button" (click)="add()">Add table</button>
+    } @else {
+      <div class="mt-4"><app-table-editor [table]="d" /></div>
+    }
   `,
 })
 export class DestinationEditor {
   readonly dst = input.required<Doc>();
   readonly connections = input<Connection[]>([]);
-  readonly list = list;
   /** Destinations can only use writable database connections. */
   readonly sql = computed(() => this.connections().filter((c) => c.type !== 'http' && !c.readOnly));
+  private readonly version = signal(0);
+  readonly multi = computed(() => (this.version(), Array.isArray(this.dst()['tables'])));
+  readonly tables = computed<Doc[]>(() => (this.version(), this.dst()['tables'] ?? []));
 
-  split(e: Event): string[] {
-    return splitList((e.target as HTMLInputElement).value);
+  setMulti(on: boolean): void {
+    if (on) toMultiTable(this.dst());
+    else toSingleTable(this.dst());
+    this.version.update((n) => n + 1);
+  }
+
+  add(): void {
+    this.dst()['tables'].push({ columns: {}, conflict_keys: [] });
+    this.version.update((n) => n + 1);
+  }
+
+  remove(i: number): void {
+    this.dst()['tables'].splice(i, 1);
+    this.version.update((n) => n + 1);
+  }
+
+  move(i: number, by: number): void {
+    const t: Doc[] = this.dst()['tables'];
+    [t[i], t[i + by]] = [t[i + by], t[i]];
+    this.version.update((n) => n + 1);
   }
 }

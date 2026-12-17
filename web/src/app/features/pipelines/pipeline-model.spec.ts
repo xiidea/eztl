@@ -10,6 +10,8 @@ import {
   requestOf,
   rowsOf,
   scalar,
+  toMultiTable,
+  toSingleTable,
   splitList,
   toYaml,
 } from './pipeline-model';
@@ -78,5 +80,38 @@ describe('pipeline model', () => {
     expect(scalar('true')).toBe(true);
     expect(scalar('paid')).toBe('paid');
     expect(splitList(' a, b ,,c ')).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('multi-table destinations', () => {
+  it('moves the single table into tables[0] and back, keeping shared settings', () => {
+    const d: Doc = {
+      type: 'rdbms',
+      connection: 'dw',
+      chunk_size: 200,
+      table: 'user_entity',
+      columns: { username: 'username' },
+      conflict_keys: ['username'],
+      version_column: 'v',
+    };
+    toMultiTable(d);
+    expect(d).toEqual({
+      type: 'rdbms',
+      connection: 'dw',
+      chunk_size: 200,
+      tables: [
+        {
+          table: 'user_entity',
+          columns: { username: 'username' },
+          conflict_keys: ['username'],
+          version_column: 'v',
+        },
+      ],
+    });
+    d['tables'].push({ table: 'user_attribute', attributes: { fields: { dept: 'department' } } });
+    toSingleTable(d);
+    expect(d['tables']).toBeUndefined();
+    expect(d['table']).toBe('user_entity');
+    expect(d['chunk_size']).toBe(200);
   });
 });

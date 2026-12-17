@@ -25,6 +25,7 @@ Easy ETL is a production-grade, declarative ETL engine in Go. It runs as many in
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design rationale, anti-double-execution protocol, backpressure, failure matrix |
 | [docs/sources/rdbms.md](docs/sources/rdbms.md) | RDBMS source: keyset/offset, **soft-delete sync pattern**, views, protecting the source |
 | [docs/sources/rest.md](docs/sources/rest.md) | REST source: every option, pagination strategies, auth, retries, recipes, troubleshooting |
+| [docs/destinations/rdbms.md](docs/destinations/rdbms.md) | RDBMS destination: write modes, **several tables in one transaction**, **key/value attribute tables** |
 | [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | **What it doesn't do yet**, with workarounds and operational SQL recipes |
 
 ## Install
@@ -168,7 +169,7 @@ See [`configs/example.yaml`](configs/example.yaml) for every option with comment
 | `retry` | per-operation backoff (`max_attempts`, `initial_backoff`, `max_backoff`, `multiplier`, `max_retry_after`) |
 | `source` | `type: rdbms` ([reference](docs/sources/rdbms.md)) or `type: rest` ([reference](docs/sources/rest.md)) |
 | `transforms[]` | `select`, `rename`, `filter`, `cast`, `mask` |
-| `destination` | `type: rdbms` (`table`, `columns` {column: field}, `mode: upsert|insert_ignore|insert`, `conflict_keys`, `update_columns`, `version_column`, `run_key_column`, `chunk_size`, `statement_timeout`, `rate_limit`) |
+| `destination` | `type: rdbms` ([reference](docs/destinations/rdbms.md)): `table`, `columns` {column: field}, `mode: upsert|insert_ignore|insert`, `conflict_keys`, `update_columns`, `version_column`, `run_key_column`, `chunk_size`, `statement_timeout`, `rate_limit`; `tables` to write several tables in one transaction; `attributes` for key/value rows |
 
 ## CI and releases
 
