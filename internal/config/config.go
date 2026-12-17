@@ -108,9 +108,9 @@ func (p PipelineConfig) IsEnabled() bool { return p.Enabled == nil || *p.Enabled
 
 // ScheduleConfig: exactly one of Cron / Interval.
 type ScheduleConfig struct {
-	Cron     string        `yaml:"cron"`
-	Interval time.Duration `yaml:"interval"`
-	Timezone string        `yaml:"timezone"`
+	Cron     string        `yaml:"cron,omitempty"`
+	Interval time.Duration `yaml:"interval,omitempty"`
+	Timezone string        `yaml:"timezone,omitempty"`
 }
 
 // BatchConfig bounds memory and parallelism of a run.

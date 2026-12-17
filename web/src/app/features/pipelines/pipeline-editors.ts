@@ -125,7 +125,8 @@ export class MapEditor {
           <select
             class="input"
             id="s-mode"
-            [(ngModel)]="s['mode']"
+            [ngModel]="s['mode'] ?? 'keyset'"
+            (ngModelChange)="s['mode'] = $event"
             [ngModelOptions]="{ standalone: true }"
           >
             <option value="keyset">keyset (incremental)</option>

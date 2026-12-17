@@ -337,7 +337,9 @@ export class PipelineEditor implements OnInit {
   }
 
   scheduleMode(): 'cron' | 'interval' {
-    return this.doc()['schedule']?.cron !== undefined ? 'cron' : 'interval';
+    // Stored specs may carry the unused field as an empty string.
+    const s = this.doc()['schedule'];
+    return s?.cron || (s?.cron !== undefined && !s?.interval) ? 'cron' : 'interval';
   }
 
   setScheduleMode(mode: 'cron' | 'interval'): void {
